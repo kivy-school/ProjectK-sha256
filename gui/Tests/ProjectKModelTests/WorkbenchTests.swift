@@ -21,6 +21,12 @@ struct WorkbenchTests {
         await workbench.settle()
     }
 
+    /// What the server was last asked to keep as the settings.
+    private func keptSettings() async -> KeptSettings? {
+        let body = await fake.bodies(of: "/api/settings").last ?? ""
+        return try? JSONDecoder().decode(KeptSettings.self, from: Data(body.utf8))
+    }
+
     @Test func loadingPicksTheNewestReleaseAndThisMachine() async {
         let workbench = await loaded()
         #expect(workbench.isLoaded)
@@ -279,5 +285,98 @@ struct WorkbenchTests {
             source: KivySource(kind: .branch, value: "master"), patches: [], platforms: ["ios"],
             pythons: ["cp313", "cp314"]
         ))
+    }
+
+    // MARK: - Settings
+
+    @Test func theSettingsOfTheProjectAreLoaded() async {
+        let workbench = await loaded()
+        #expect(workbench.page == .patches)
+        #expect(workbench.options.map(\.name) == ["ANDROID_HOME", "ANDROID_API_LEVEL"])
+        #expect(workbench.optionText("ANDROID_HOME") == "")
+        #expect(workbench.variables.map(\.name) == ["USE_X"])
+        #expect(workbench.variables.map(\.value) == ["1"])
+        #expect(workbench.settingsProblem == nil)
+    }
+
+    @Test func aPlatformThatNeedsASettingStopsTheBuild() async {
+        let workbench = await loaded()
+        workbench.setPlatform("android", chosen: true)
+        #expect(workbench.blocker == "Android wheels need the Android SDK: set its folder in the settings")
+        #expect(!workbench.canBuild)
+        // Kept by the server, which then finds nothing in the way.
+        await fake.answer("/api/settings", keptStateJSON(sdk: "/sdk", variables: [("USE_X", "1")]))
+        workbench.setOption("ANDROID_HOME", to: " /sdk ")
+        await workbench.settle()
+        #expect(await fake.bodies(of: "/api/settings").count == 1)
+        let kept = await keptSettings()
+        #expect(kept == KeptSettings(
+            values: ["ANDROID_HOME": "/sdk"], variables: [EnvironmentVariable(name: "USE_X", value: "1")]))
+        #expect(workbench.optionText("ANDROID_HOME") == " /sdk ")
+        #expect(workbench.options.first?.value == "/sdk")
+        #expect(workbench.blocker == nil)
+        #expect(workbench.canBuild)
+    }
+
+    @Test func anOptionThatIsNoneOfTheSettingsIsNotKept() async {
+        let workbench = await loaded()
+        workbench.setOption("NO_SUCH_OPTION", to: "1")
+        await workbench.settle()
+        #expect(await fake.bodies(of: "/api/settings").isEmpty)
+        #expect(workbench.optionText("NO_SUCH_OPTION") == "")
+    }
+
+    @Test func otherVariablesAreKeptOnceTheyHaveAName() async {
+        let workbench = await loaded()
+        await fake.answer("/api/settings", keptStateJSON(sdk: "", variables: [("USE_X", "1")]))
+        workbench.addVariable()
+        await workbench.settle()
+        // A row without a name is no variable yet: nothing to keep.
+        #expect(workbench.variables.count == 2)
+        #expect(await fake.bodies(of: "/api/settings").isEmpty)
+        let row = workbench.variables[1].id
+        workbench.setVariable(row, value: "on")
+        workbench.setVariable(row, name: " KIVY_NO_ARGS ")
+        #expect(workbench.variable(row) == VariableRow(id: row, name: " KIVY_NO_ARGS ", value: "on"))
+        await workbench.settle()
+        let kept = await keptSettings()
+        #expect(kept?.variables == [
+            EnvironmentVariable(name: "USE_X", value: "1"), EnvironmentVariable(name: "KIVY_NO_ARGS", value: "on"),
+        ])
+        // Removed, it is not kept any more.
+        workbench.removeVariable(workbench.variables[0].id)
+        await workbench.settle()
+        let left = await keptSettings()
+        #expect(left?.variables == [EnvironmentVariable(name: "KIVY_NO_ARGS", value: "on")])
+        #expect(workbench.variables.map(\.id) == [row])
+    }
+
+    @Test func aSettingTheServerRefusesStopsTheBuild() async {
+        let workbench = await loaded()
+        await fake.answer(
+            "/api/settings", status: 400, #"{"error": "ANDROID_API_LEVEL is a number: twenty"}"#)
+        workbench.setOption("ANDROID_API_LEVEL", to: "twenty")
+        await workbench.settle()
+        #expect(workbench.settingsProblem == "ANDROID_API_LEVEL is a number: twenty")
+        #expect(workbench.blocker == "A setting was not kept: ANDROID_API_LEVEL is a number: twenty")
+        #expect(workbench.problem == nil)
+        #expect(!workbench.canBuild)
+    }
+
+    @Test func aBuildWaitsForWhatWasJustTyped() async {
+        let workbench = await loaded()
+        workbench.setPlatform("android", chosen: true)
+        await fake.answer("/api/settings", keptStateJSON(sdk: "/sdk", variables: [("USE_X", "1")]))
+        await fake.answer("/api/builds", #"{"build": 1}"#)
+        await fake.answer("/api/builds/1", """
+            {"build": 1, "status": "done", "error": "", "wheels": [], "order": null, "lines": [], "next": 0}
+            """)
+        await fake.answer("/api/wheels", #"{"wheels": []}"#)
+        workbench.setOption("ANDROID_HOME", to: "/sdk")
+        // Not waited for: the build itself has the setting kept first.
+        #expect(await workbench.startBuild())
+        await workbench.settle()
+        let asked = await fake.requests.map(\.path).filter { $0 == "/api/settings" || $0 == "/api/builds" }
+        #expect(asked == ["/api/settings", "/api/builds"])
     }
 }

@@ -40,6 +40,8 @@ struct PlatformRow {
     private var note: String {
         if !platform.available {
             "not on this machine"
+        } else if !platform.problem.isEmpty {
+            "needs \(platform.needs): see Settings"
         } else if platform.needs.isEmpty {
             ""
         } else {

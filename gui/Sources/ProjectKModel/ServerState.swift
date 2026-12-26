@@ -27,12 +27,14 @@ public struct ServerState: Decodable, Equatable, Sendable {
     public let wheels: [String]
     /// The number of the last build of this run of the server, if any.
     public let build: Int?
+    /// What is set for every build.
+    public let settings: SettingsState
 
     public init(
         project: String, wheelhouse: String, error: String = "", versions: [String], oldest: String = "",
         repository: String = "", tree: [PatchNode],
         platforms: [PlatformInfo], pythons: [String], hostPlatform: String, hostPython: String,
-        wheels: [String] = [], build: Int? = nil
+        wheels: [String] = [], build: Int? = nil, settings: SettingsState = SettingsState()
     ) {
         self.project = project
         self.wheelhouse = wheelhouse
@@ -47,5 +49,6 @@ public struct ServerState: Decodable, Equatable, Sendable {
         self.hostPython = hostPython
         self.wheels = wheels
         self.build = build
+        self.settings = settings
     }
 }

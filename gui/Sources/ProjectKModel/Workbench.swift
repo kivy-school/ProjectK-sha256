@@ -48,6 +48,20 @@ public final class Workbench {
     public private(set) var chosenPlatforms: Set<String> = []
     public private(set) var chosenPythons: Set<String> = []
 
+    // MARK: What is set for every build
+
+    /// The page beside the side bar. The bar of tabs writes it, and so
+    /// does what sends there, like a platform that needs a setting.
+    public var page = Page.patches
+    /// What can be set, with what the server has kept and found for each.
+    public private(set) var options: [SettingOption] = []
+    /// What is typed for each option, by the variable it sets.
+    private var optionTexts: [String: String] = [:]
+    /// The other variables of the environment, as they are typed.
+    public private(set) var variables: [VariableRow] = []
+    /// Why what is typed was not kept, to show beside it.
+    public private(set) var settingsProblem: String?
+
     // MARK: What comes of it
 
     /// The version of Kivy the source is, once the server has said it: a
@@ -72,6 +86,9 @@ public final class Workbench {
     @ObservationIgnored private let typingPause: Duration
     @ObservationIgnored private var previewTask: Task<Void, Never>?
     @ObservationIgnored private var followTask: Task<Void, Never>?
+    @ObservationIgnored private var settingsTask: Task<Void, Never>?
+    /// The id of the next row of `variables`.
+    @ObservationIgnored private var nextVariable = 0
 
     /// - Parameter typingPause: How long nothing has to be typed before the
     ///   server is asked what the typed source is.
@@ -100,7 +117,12 @@ public final class Workbench {
             platforms = state.platforms
             pythons = state.pythons
             wheels = state.wheels
+            options = state.settings.options
             if !isLoaded {
+                // From then on they are what is typed here.
+                optionTexts = Dictionary(
+                    state.settings.options.map { ($0.name, $0.value) }, uniquingKeysWith: { first, _ in first })
+                variables = state.settings.variables.map { newVariable(name: $0.name, value: $0.value) }
                 sourceTexts[.version] = state.versions.first ?? ""
                 chosenPlatforms = Set(state.platforms.filter { $0.available && $0.name == state.hostPlatform }.map(\.name))
                 chosenPythons = Set(state.pythons.filter { $0 == state.hostPython })
@@ -258,7 +280,113 @@ public final class Workbench {
         if let without = chosen.first(where: { chosenPythons.isDisjoint(with: $0.pythons) }) {
             return "None of the chosen Pythons has \(without.title) wheels."
         }
+        if let settingsProblem {
+            return "A setting was not kept: \(settingsProblem)"
+        }
+        // What a chosen platform still needs set, in the server's words.
+        if let stopped = chosen.first(where: { !$0.problem.isEmpty }) {
+            return stopped.problem
+        }
         return nil
+    }
+
+    // MARK: - Settings
+
+    /// What is typed for an option.
+    public func optionText(_ name: String) -> String {
+        optionTexts[name] ?? ""
+    }
+
+    /// Takes what is typed for an option. The server keeps it once the
+    /// typing pauses.
+    public func setOption(_ name: String, to text: String) {
+        guard options.contains(where: { $0.name == name }), text != optionText(name) else { return }
+        optionTexts[name] = text
+        scheduleSettings(typed: true)
+    }
+
+    /// Adds a row for another variable of the environment. It is kept once
+    /// it has a name.
+    public func addVariable() {
+        variables.append(newVariable())
+    }
+
+    /// The row of `variables` with an id, as it is now.
+    public func variable(_ id: Int) -> VariableRow? {
+        variables.first { $0.id == id }
+    }
+
+    public func removeVariable(_ id: Int) {
+        guard let index = variables.firstIndex(where: { $0.id == id }) else { return }
+        let removed = variables.remove(at: index)
+        if !removed.name.trimmingCharacters(in: .whitespaces).isEmpty {
+            scheduleSettings()
+        }
+    }
+
+    public func setVariable(_ id: Int, name: String) {
+        guard let index = variables.firstIndex(where: { $0.id == id }), variables[index].name != name else { return }
+        variables[index].name = name
+        scheduleSettings(typed: true)
+    }
+
+    public func setVariable(_ id: Int, value: String) {
+        guard let index = variables.firstIndex(where: { $0.id == id }), variables[index].value != value else { return }
+        variables[index].value = value
+        scheduleSettings(typed: true)
+    }
+
+    private func newVariable(name: String = "", value: String = "") -> VariableRow {
+        nextVariable += 1
+        return VariableRow(id: nextVariable, name: name, value: value)
+    }
+
+    /// What is typed, as the server is to keep it: an option with nothing
+    /// typed is not set, and a row without a name is no variable yet.
+    private var settingsOrder: SettingsOrder {
+        SettingsOrder(
+            values: optionTexts
+                .mapValues { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.value.isEmpty },
+            variables: variables
+                .map { EnvironmentVariable(name: $0.name.trimmingCharacters(in: .whitespaces), value: $0.value) }
+                .filter { !$0.name.isEmpty }
+        )
+    }
+
+    private func scheduleSettings(typed: Bool = false) {
+        settingsTask?.cancel()
+        let pause = typed ? typingPause : .zero
+        settingsTask = Task {
+            if pause > .zero {
+                try? await Task.sleep(for: pause)
+            }
+            if !Task.isCancelled {
+                await keepSettings()
+            }
+        }
+    }
+
+    /// Has the server keep what is typed. It answers with what that comes
+    /// to: what each option is found to be, and what the platforms need.
+    private func keepSettings() async {
+        let order = settingsOrder
+        do {
+            let state: ServerState = try await server.post("/api/settings", order)
+            // What was typed meanwhile is kept by a call of its own.
+            guard order == settingsOrder else { return }
+            options = state.settings.options
+            platforms = state.platforms
+            settingsProblem = nil
+        } catch {
+            guard order == settingsOrder else { return }
+            if case .refused(let why)? = error as? ServerError {
+                // What is typed is no setting: said beside it.
+                settingsProblem = why
+            } else {
+                show(error)
+            }
+        }
     }
 
     // MARK: - What the picks come to
@@ -335,6 +463,8 @@ public final class Workbench {
     /// started.
     @discardableResult
     public func startBuild() async -> Bool {
+        // What was typed in the settings a moment ago is part of it.
+        await settingsTask?.value
         guard canBuild else { return false }
         let order = BuildOrder(
             source: source,
@@ -422,6 +552,7 @@ public final class Workbench {
     /// asked for, and a build being followed to its end.
     public func settle() async {
         await previewTask?.value
+        await settingsTask?.value
         await followTask?.value
     }
 }

@@ -6,8 +6,9 @@
 import NucleantUI
 import ProjectKModel
 
-/// The app: the side bar with what to build, and beside it the patches,
-/// with the build pushed over them once one is started.
+/// The app: the side bar with what to build, and beside it the tabs of the
+/// patches and the settings, with the build pushed over them once one is
+/// started.
 @View
 struct RootView {
     @State private var workbench = Workbench()
@@ -27,7 +28,7 @@ struct RootView {
                         .background(Theme.panel)
                     Divider()
                     NavigationStack(path: $path) {
-                        PatchScreen(workbench: workbench)
+                        MainTabs(workbench: workbench)
                             .navigationDestination(for: Screen.self) { _ in
                                 BuildScreen(workbench: workbench)
                             }

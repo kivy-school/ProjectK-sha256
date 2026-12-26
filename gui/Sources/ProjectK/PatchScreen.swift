@@ -6,8 +6,8 @@
 import NucleantUI
 import ProjectKModel
 
-/// The first screen, and all of it: the tree of patches to enable for the
-/// picked release.
+/// The first tab, and all of it: the tree of patches to enable for the
+/// picked Kivy.
 @View
 struct PatchScreen {
     let workbench: Workbench

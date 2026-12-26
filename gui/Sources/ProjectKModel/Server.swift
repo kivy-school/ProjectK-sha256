@@ -24,7 +24,11 @@ public struct Server: Sendable {
     }
 
     func post<Order: Encodable, Answer: Decodable>(_ path: String, _ order: Order) async throws -> Answer {
-        let body = String(decoding: try JSONEncoder().encode(order), as: UTF8.self)
+        // The keys in one order: what is sent for an order is always the
+        // same text.
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let body = String(decoding: try encoder.encode(order), as: UTF8.self)
         return try await answer(to: ServerRequest(method: "POST", path: path, body: body))
     }
 

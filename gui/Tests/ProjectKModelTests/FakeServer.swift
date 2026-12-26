@@ -103,12 +103,42 @@ let stateJSON = """
     {"name": "mobile-support", "title": "Mobile", "description": "", "kivy": ">=2.3.1", "children": []}
   ],
   "platforms": [
-    {"name": "macos", "title": "macOS", "available": true, "needs": "", "pythons": ["cp312", "cp313", "cp314"]},
-    {"name": "ios", "title": "iOS", "available": true, "needs": "Xcode", "pythons": ["cp313", "cp314"]},
-    {"name": "windows", "title": "Windows", "available": false, "needs": "", "pythons": ["cp312", "cp313"]}
+    {"name": "macos", "title": "macOS", "available": true, "needs": "", "pythons": ["cp312", "cp313", "cp314"],
+     "problem": ""},
+    {"name": "ios", "title": "iOS", "available": true, "needs": "Xcode", "pythons": ["cp313", "cp314"],
+     "problem": ""},
+    {"name": "android", "title": "Android", "available": true, "needs": "the Android SDK",
+     "pythons": ["cp313", "cp314"], "problem": "Android wheels need the Android SDK: set its folder in the settings"},
+    {"name": "windows", "title": "Windows", "available": false, "needs": "", "pythons": ["cp312", "cp313"],
+     "problem": ""}
   ],
   "pythons": ["cp312", "cp313", "cp314"],
   "hostPlatform": "macos", "hostPython": "cp313",
-  "wheels": ["old.whl"], "build": null
+  "wheels": ["old.whl"], "build": null,
+  "settings": \(settingsJSON(sdk: "", variables: [("USE_X", "1")]))
 }
 """
+
+/// `settings` of the state, with what is kept for the Android SDK and as
+/// other variables.
+func settingsJSON(sdk: String, found: String = "", variables: [(String, String)] = []) -> String {
+    let rows = variables.map { #"{"name": "\#($0.0)", "value": "\#($0.1)"}"# }
+    return """
+        {"options": [
+           {"name": "ANDROID_HOME", "title": "Android SDK", "description": "The folder of the Android SDK.",
+            "kind": "folder", "platforms": ["android"], "value": "\(sdk)", "found": "\(found)", "fallback": ""},
+           {"name": "ANDROID_API_LEVEL", "title": "Android API level", "description": "",
+            "kind": "text", "platforms": ["android"], "value": "", "found": "", "fallback": "24"}],
+         "variables": [\(rows.joined(separator: ", "))]}
+        """
+}
+
+/// The state as the server answers a kept setting with: the Android SDK is
+/// set, and nothing stands in the way of a build for Android any more.
+func keptStateJSON(sdk: String, variables: [(String, String)]) -> String {
+    stateJSON
+        .replacingOccurrences(
+            of: "Android wheels need the Android SDK: set its folder in the settings", with: "")
+        .replacingOccurrences(
+            of: settingsJSON(sdk: "", variables: [("USE_X", "1")]), with: settingsJSON(sdk: sdk, variables: variables))
+}

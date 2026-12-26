@@ -14,14 +14,20 @@ public struct PlatformInfo: Decodable, Identifiable, Equatable, Sendable {
     public let needs: String
     /// The Pythons cibuildwheel builds wheels of it for, like `cp313`.
     public let pythons: [String]
+    /// Why a build for it cannot start as things are set, or nothing.
+    public let problem: String
 
     public var id: String { name }
 
-    public init(name: String, title: String, available: Bool, needs: String = "", pythons: [String] = []) {
+    public init(
+        name: String, title: String, available: Bool, needs: String = "", pythons: [String] = [],
+        problem: String = ""
+    ) {
         self.name = name
         self.title = title
         self.available = available
         self.needs = needs
         self.pythons = pythons
+        self.problem = problem
     }
 }
