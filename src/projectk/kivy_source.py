@@ -99,7 +99,9 @@ def versions(cache: Path) -> list[str]:
         project = _json(PYPI_PROJECT)
     except SourceError:
         if cache.is_file():
-            return json.loads(cache.read_text())
+            # A list an older run kept may go further back.
+            return [name for name in json.loads(cache.read_text())
+                    if Version(name) >= OLDEST]
         raise
     found: list[Version] = []
     for name, files in project['releases'].items():
