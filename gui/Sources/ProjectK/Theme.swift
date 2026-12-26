@@ -27,6 +27,14 @@ enum Theme {
     static func sideBarWidth(in window: Double) -> Double {
         max(320, (window * 0.25).rounded())
     }
+    /// The summary beside the patches: a third of what the side bar leaves,
+    /// and no less than its rows need.
+    static func summaryWidth(in area: Double) -> Double {
+        min(max(280, (area * 0.34).rounded()), 460)
+    }
+    /// The height of a title that has a button in its row, and of the one
+    /// beside it.
+    static let titleRow = 24.0
     static let gap = 10.0
     static let corner = 8.0
     /// A row's padding at its sides.

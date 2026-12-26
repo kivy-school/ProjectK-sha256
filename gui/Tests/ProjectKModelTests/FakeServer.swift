@@ -108,7 +108,7 @@ let stateJSON = """
     {"name": "ios", "title": "iOS", "available": true, "needs": "Xcode", "pythons": ["cp313", "cp314"],
      "problem": ""},
     {"name": "android", "title": "Android", "available": true, "needs": "the Android SDK",
-     "pythons": ["cp313", "cp314"], "problem": "Android wheels need the Android SDK: set its folder in the settings"},
+     "pythons": ["cp313", "cp314"], "problem": "Android needs the Android SDK: see Settings"},
     {"name": "windows", "title": "Windows", "available": false, "needs": "", "pythons": ["cp312", "cp313"],
      "problem": ""}
   ],
@@ -121,14 +121,14 @@ let stateJSON = """
 
 /// `settings` of the state, with what is kept for the Android SDK and as
 /// other variables.
-func settingsJSON(sdk: String, found: String = "", variables: [(String, String)] = []) -> String {
+func settingsJSON(sdk: String, variables: [(String, String)] = []) -> String {
     let rows = variables.map { #"{"name": "\#($0.0)", "value": "\#($0.1)"}"# }
     return """
         {"options": [
-           {"name": "ANDROID_HOME", "title": "Android SDK", "description": "The folder of the Android SDK.",
-            "kind": "folder", "platforms": ["android"], "value": "\(sdk)", "found": "\(found)", "fallback": ""},
-           {"name": "ANDROID_API_LEVEL", "title": "Android API level", "description": "",
-            "kind": "text", "platforms": ["android"], "value": "", "found": "", "fallback": "24"}],
+           {"name": "ANDROID_HOME", "title": "Android SDK", "kind": "folder", "platforms": ["android"],
+            "value": "\(sdk)", "placeholder": "", "problem": "\(sdk.isEmpty ? "required" : "")"},
+           {"name": "ANDROID_API_LEVEL", "title": "Android API level", "kind": "text", "platforms": ["android"],
+            "value": "", "placeholder": "24", "problem": ""}],
          "variables": [\(rows.joined(separator: ", "))]}
         """
 }
@@ -138,7 +138,7 @@ func settingsJSON(sdk: String, found: String = "", variables: [(String, String)]
 func keptStateJSON(sdk: String, variables: [(String, String)]) -> String {
     stateJSON
         .replacingOccurrences(
-            of: "Android wheels need the Android SDK: set its folder in the settings", with: "")
+            of: "Android needs the Android SDK: see Settings", with: "")
         .replacingOccurrences(
             of: settingsJSON(sdk: "", variables: [("USE_X", "1")]), with: settingsJSON(sdk: sdk, variables: variables))
 }

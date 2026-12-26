@@ -14,7 +14,6 @@ from django.conf import settings
 from django.test import Client
 
 from projectk import kivy_source
-from projectk import settings as projectk_settings
 from projectk.paths import Project
 from projectk.server import views, workspace
 
@@ -219,7 +218,6 @@ def test_settings_are_kept_and_go_into_the_builds(
         page: Client, space: workspace.Workspace, tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv('ANDROID_HOME', raising=False)
-    monkeypatch.setattr(projectk_settings, '_sdk_folders', lambda: [])
     state = page.get('/api/state').json()
     options = {entry['name']: entry for entry in state['settings']['options']}
     assert options['ANDROID_HOME']['title'] == 'Android SDK'
@@ -228,7 +226,7 @@ def test_settings_are_kept_and_go_into_the_builds(
     assert state['settings']['variables'] == []
     problems = {entry['name']: entry['problem']
                 for entry in state['platforms']}
-    assert 'need the Android SDK' in problems['android']
+    assert 'needs the Android SDK' in problems['android']
     assert problems['macos'] == ''
 
     sdk = tmp_path / 'sdk'
@@ -261,12 +259,28 @@ def test_the_patches_of_mobile_support_say_where_sdl2_is_built(
     assert [file['path'] for file in preview['files']] == [
         'setup.py', 'tools/build_mobile_dependencies.py',
         'tools/repair_mobile_wheel.py']
-    cache = Project(tmp_path).cache
+    # As the patch says it: no folder of this machine is on the page.
     assert preview['cibuildwheel']['ios']['environment'][
-        'KIVY_DEPS_ROOT'] == '{}/ios-kivy-dependencies'.format(cache)
+        'KIVY_DEPS_ROOT'] == '{cache}/ios-kivy-dependencies'
     assert {'key': 'android.environment.KIVY_DEPS_ROOT',
-            'value': '{}/android-kivy-dependencies'.format(cache)} \
+            'value': '{cache}/android-kivy-dependencies'} \
         in preview['settings']
+    assert str(tmp_path) not in str(preview)
+
+
+def test_the_page_is_not_told_the_home_folder(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = tmp_path / 'home' / 'somebody'
+    project = Project(home / 'dev' / 'app')
+    monkeypatch.setenv('HOME', str(home))
+    monkeypatch.setenv('USERPROFILE', str(home))
+    monkeypatch.setenv('ANDROID_HOME', str(home / 'sdk'))
+    space = workspace.Workspace(project)
+    monkeypatch.setattr(space, 'versions', lambda: ['2.3.2'])
+    state = space.state()
+    assert state['project'] == '~/dev/app'
+    assert state['wheelhouse'] == '~/dev/app/wheelhouse'
+    assert 'somebody' not in str(state)
 
 
 def test_the_page_is_said_to_be_missing_when_it_is_not_built(

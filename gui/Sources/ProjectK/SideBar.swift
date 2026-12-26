@@ -29,7 +29,6 @@ struct SideBar {
                     SourcePicker(workbench: workbench)
                     PlatformList(workbench: workbench)
                     PythonList(workbench: workbench)
-                    MergedPatchView(workbench: workbench)
                 }
                 .padding(Theme.pad)
                 .frame(maxWidth: .infinity, alignment: .leading)

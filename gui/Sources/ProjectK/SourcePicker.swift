@@ -33,31 +33,18 @@ struct SourcePicker {
                 .font(Theme.detail)
                 .foregroundStyle(workbench.sourceProblem == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(Theme.bad))
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .lineLimit(2, reservesSpace: true)
+                .lineLimit(2)
         }
     }
 
-    /// What the typed source is, or why it is none.
+    /// Why the typed source is none, or the Kivy a branch or a commit is.
+    /// A release says that itself.
     private var note: String {
         if let problem = workbench.sourceProblem {
             return problem
         }
-        if workbench.source.value.isEmpty {
-            switch workbench.sourceKind {
-            case .version:
-                return "A release from \(workbench.oldest) up: \(workbench.versions.joined(separator: ", "))"
-            case .branch:
-                return "A branch of \(workbench.repository), like master."
-            case .commit:
-                return "The id of a commit of \(workbench.repository)."
-            }
-        }
-        guard let version = workbench.kivyVersion, !workbench.isResolving else { return "Looking it up…" }
-        switch workbench.sourceKind {
-        case .version:
-            return "Release \(version). From \(workbench.oldest) up there are \(workbench.versions.joined(separator: ", "))."
-        case .branch, .commit:
-            return "It is Kivy \(version)."
-        }
+        guard !workbench.source.value.isEmpty else { return "" }
+        guard let version = workbench.kivyVersion, !workbench.isResolving else { return "…" }
+        return workbench.sourceKind == .version ? "" : "Kivy \(version)"
     }
 }

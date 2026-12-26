@@ -302,7 +302,8 @@ struct WorkbenchTests {
     @Test func aPlatformThatNeedsASettingStopsTheBuild() async {
         let workbench = await loaded()
         workbench.setPlatform("android", chosen: true)
-        #expect(workbench.blocker == "Android wheels need the Android SDK: set its folder in the settings")
+        #expect(workbench.blocker == "Android needs the Android SDK: see Settings")
+        #expect(workbench.options.first?.problem == "required")
         #expect(!workbench.canBuild)
         // Kept by the server, which then finds nothing in the way.
         await fake.answer("/api/settings", keptStateJSON(sdk: "/sdk", variables: [("USE_X", "1")]))
@@ -314,6 +315,7 @@ struct WorkbenchTests {
             values: ["ANDROID_HOME": "/sdk"], variables: [EnvironmentVariable(name: "USE_X", value: "1")]))
         #expect(workbench.optionText("ANDROID_HOME") == " /sdk ")
         #expect(workbench.options.first?.value == "/sdk")
+        #expect(workbench.options.first?.problem == "")
         #expect(workbench.blocker == nil)
         #expect(workbench.canBuild)
     }

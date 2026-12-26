@@ -53,6 +53,8 @@ public final class Workbench {
     /// The page beside the side bar. The bar of tabs writes it, and so
     /// does what sends there, like a platform that needs a setting.
     public var page = Page.patches
+    /// Whether what the enabled patches come to is shown beside them.
+    public var showsSummary = false
     /// What can be set, with what the server has kept and found for each.
     public private(set) var options: [SettingOption] = []
     /// What is typed for each option, by the variable it sets.

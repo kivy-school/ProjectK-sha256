@@ -9,7 +9,7 @@ from .. import builds, kivy_source, merge, patch_sets, settings
 from ..builds import BuildError, BuildJob, BuildRequest
 from ..kivy_source import Source, SourceError
 from ..patch_sets import PatchNode
-from ..paths import Project, patch_sets_root
+from ..paths import Project, patch_sets_root, shown
 from ..settings import Settings, SettingsError
 
 
@@ -65,8 +65,8 @@ class Workspace:
             versions, error = [], str(failure)
         job = self._jobs[-1] if self._jobs else None
         return {
-            'project': str(self.project.root),
-            'wheelhouse': str(self.project.wheelhouse),
+            'project': shown(self.project.root),
+            'wheelhouse': shown(self.project.wheelhouse),
             'error': error or self.settings_error,
             # The releases of Kivy this works with, the newest first, and
             # the oldest it takes.
@@ -131,7 +131,9 @@ class Workspace:
                    if patch.is_for(version)]
         chosen = patch_sets.fitting(self.tree, names, version)
         merged = merge.merge(chosen, version, self.project.work / 'preview')
-        added = builds.expanded(merged.cibuildwheel, self.project)
+        # As the patches say it: {cache} is not a folder of this machine
+        # until a build runs.
+        added = merged.cibuildwheel
         return {
             'version': version,
             'offered': offered,

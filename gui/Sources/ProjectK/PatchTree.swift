@@ -13,8 +13,18 @@ struct PatchTree {
     let workbench: Workbench
 
     var body: some View {
+        let workbench = self.workbench
         VStack(alignment: .leading, spacing: Theme.gap) {
-            SectionTitle(title: "Patches", detail: detail)
+            HStack(spacing: 12) {
+                SectionTitle(title: "Patches", detail: detail)
+                // Opens what the enabled patches come to, at the right.
+                Button(action: { workbench.showsSummary.toggle() }) {
+                    Text(workbench.showsSummary ? "Summary ›" : "‹ Summary")
+                        .font(Theme.detail)
+                        .fixedSize()
+                        .frame(minHeight: Theme.titleRow)
+                }
+            }
             if workbench.tree.isEmpty {
                 Text(workbench.isLoaded ? "There are no patches." : "…")
                     .foregroundStyle(.secondary)

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import os
 import re
-import sys
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -20,67 +19,36 @@ class Option:
     # The variable of the environment it sets, for every build.
     name: str
     title: str
-    description: str
     # `folder` or `text`: what its value is.
     kind: str
     # The platforms it is for; none: all of them.
     platforms: tuple[str, ...] = ()
-    # What a build takes when it is not set and nothing is found.
+    # What a build takes when it is not set, in a word or two.
     default: str = ''
 
 
 OPTIONS: tuple[Option, ...] = (
-    Option(
-        'ANDROID_HOME', 'Android SDK',
-        'The folder of the Android SDK. cibuildwheel builds for Android '
-        'with it.', 'folder', ('android',)),
-    Option(
-        'ANDROID_NDK_HOME', 'Android NDK',
-        'The folder of the NDK that what a patch builds for Android is '
-        'built with, like SDL2.', 'folder', ('android',),
-        'the newest in ndk/ of the SDK'),
-    Option(
-        'ANDROID_API_LEVEL', 'Android API level',
-        'The oldest Android the wheels run on.', 'text', ('android',),
-        '24'),
-    Option(
-        'IPHONEOS_DEPLOYMENT_TARGET', 'iOS deployment target',
-        'The oldest iOS the wheels run on.', 'text', ('ios',), '13.0'),
-    Option(
-        'MACOSX_DEPLOYMENT_TARGET', 'macOS deployment target',
-        'The oldest macOS the wheels run on.', 'text', ('macos',),
-        'what the Python it is built for runs on'),
+    Option('ANDROID_HOME', 'Android SDK', 'folder', ('android',)),
+    Option('ANDROID_NDK_HOME', 'Android NDK', 'folder', ('android',),
+           'newest in the SDK'),
+    Option('ANDROID_API_LEVEL', 'Android API level', 'text', ('android',),
+           '24'),
+    Option('IPHONEOS_DEPLOYMENT_TARGET', 'iOS deployment target', 'text',
+           ('ios',), '13.0'),
+    Option('MACOSX_DEPLOYMENT_TARGET', 'macOS deployment target', 'text',
+           ('macos',)),
 )
+
+_OPTION: dict[str, Option] = {option.name: option for option in OPTIONS}
 
 _NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_]*\Z')
 
 
-def _sdk_folders() -> list[Path]:
-    # Where an Android SDK is when no ANDROID_HOME says it: the one of the
-    # kivy-school tools, then the one of Android Studio.
-    home = Path.home()
-    folders = [home / '.kivyschool' / 'android-sdk']
-    if sys.platform == 'darwin':
-        folders.append(home / 'Library' / 'Android' / 'sdk')
-    elif sys.platform == 'win32':
-        local = os.environ.get('LOCALAPPDATA')
-        if local:
-            folders.append(Path(local) / 'Android' / 'Sdk')
-    else:
-        folders.append(home / 'Android' / 'Sdk')
-    return folders
-
-
-def found(name: str) -> str:
-    # What a build takes for an option that is not set here: what the
-    # environment this runs in has, or what is found on the machine.
-    said = os.environ.get(name, '')
-    if said:
-        return said
-    if name == 'ANDROID_HOME':
-        return next((str(folder) for folder in _sdk_folders()
-                     if folder.is_dir()), '')
-    return ''
+def inherited(name: str) -> str:
+    # What a build has for an option that is not set here: what the
+    # environment this runs in says. Nothing is looked for on the machine:
+    # where a tool is, is said, not guessed.
+    return os.environ.get(name, '')
 
 
 @dataclass
@@ -112,48 +80,67 @@ class Settings:
             seen.add(name)
             _check_value(name, value)
 
+    def set(self, name: str) -> str:
+        # What is set here for an option. A folder can be written from the
+        # home folder, as ~/sdk.
+        value = self.values.get(name, '')
+        option = _OPTION.get(name)
+        if value and option is not None and option.kind == 'folder':
+            return os.path.expanduser(value)
+        return value
+
     def value(self, name: str) -> str:
-        # What a build has for an option: what is set, else what is found.
-        return self.values.get(name, '') or found(name)
+        # What a build has for an option: what is set here, else what the
+        # environment this runs in says.
+        return self.set(name) or inherited(name)
 
     def environment(self, platform: str | None = None) -> dict[str, str]:
-        # The variables a build gets. With a platform: those that are for
-        # it, which is what goes into its part of the configuration.
+        # The variables a build gets from what is set here. With a
+        # platform: those that are for it, which is what goes into its part
+        # of the configuration.
         environment: dict[str, str] = {}
         for option in OPTIONS:
-            value = self.value(option.name)
+            value = self.set(option.name)
             if value and (platform is None or not option.platforms
                           or platform in option.platforms):
                 environment[option.name] = value
         environment.update(self.variables)
         return environment
 
+    def trouble(self, name: str) -> str:
+        # What is wrong with an option as it is, in a word or two.
+        if name == 'ANDROID_HOME':
+            sdk = self.value(name)
+            if not sdk:
+                return 'required'
+            if not Path(sdk).is_dir():
+                return 'no folder'
+        return ''
+
     def problem(self, platform: str) -> str:
         # Why a build for the platform cannot start, or nothing.
         if platform == 'android':
-            sdk = self.value('ANDROID_HOME')
-            if not sdk:
-                return ('Android wheels need the Android SDK: set its '
-                        'folder in the settings')
-            if not Path(sdk).is_dir():
-                return 'the Android SDK is set to {}, which is no ' \
-                       'folder'.format(sdk)
+            trouble = self.trouble('ANDROID_HOME')
+            if trouble == 'required':
+                return 'Android needs the Android SDK: see Settings'
+            if trouble:
+                return 'The Android SDK is no folder: see Settings'
         return ''
 
     def state(self) -> dict[str, Any]:
-        # For the page.
+        # For the page. No path of the machine is in it but what was typed.
         return {
             'options': [{
                 'name': option.name,
                 'title': option.title,
-                'description': option.description,
                 'kind': option.kind,
                 'platforms': list(option.platforms),
                 'value': self.values.get(option.name, ''),
-                # What a build takes while nothing is set.
-                'found': found(option.name),
-                # And what it takes when nothing is found either, in words.
-                'fallback': option.default,
+                # What the empty field says: the variable of the
+                # environment a build takes, or what it takes without one.
+                'placeholder': '$' + option.name
+                if inherited(option.name) else option.default,
+                'problem': self.trouble(option.name),
             } for option in OPTIONS],
             'variables': [{'name': name, 'value': value}
                           for name, value in self.variables],
@@ -194,7 +181,7 @@ def load(file: Path) -> Settings:
         with open(file, 'rb') as fd:
             return of(tomllib.load(fd))
     except (OSError, tomllib.TOMLDecodeError, SettingsError) as error:
-        raise SettingsError('{}: {}'.format(file, error)) from None
+        raise SettingsError('{}: {}'.format(file.name, error)) from None
 
 
 def save(settings: Settings, file: Path) -> None:

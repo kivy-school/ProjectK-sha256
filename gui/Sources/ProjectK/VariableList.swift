@@ -16,10 +16,6 @@ struct VariableList {
         let workbench = self.workbench
         VStack(alignment: .leading, spacing: Theme.gap) {
             SectionTitle(title: "Other variables", detail: detail)
-            Text("Set for every build, on every platform, like USE_GSTREAMER or FORCE_REBUILD.")
-                .font(Theme.detail)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
             ForEach(workbench.variables) { variable in
                 VariableRowView(workbench: workbench, variable: variable)
                     .background(Theme.card)

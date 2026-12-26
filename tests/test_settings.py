@@ -11,11 +11,10 @@ from projectk.settings import Settings, SettingsError
 
 
 @pytest.fixture(autouse=True)
-def nothing_found(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    # No SDK of this machine, and nothing set where the tests run.
+def nothing_inherited(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Nothing is set where the tests run.
     for option in settings.OPTIONS:
         monkeypatch.delenv(option.name, raising=False)
-    monkeypatch.setattr(settings, '_sdk_folders', lambda: [])
 
 
 def test_nothing_is_set_at_first(tmp_path: Path) -> None:
@@ -52,32 +51,78 @@ def test_an_option_goes_to_the_platforms_it_is_for() -> None:
     assert chosen.environment('linux') == {'USE_X': '1'}
 
 
-def test_what_is_found_is_taken_until_something_is_set(
+def test_what_the_environment_says_is_taken_until_something_is_set(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    sdk = tmp_path / 'android-sdk'
-    sdk.mkdir()
-    monkeypatch.setattr(settings, '_sdk_folders', lambda: [sdk])
-    assert Settings().environment('android') == {'ANDROID_HOME': str(sdk)}
+    def sdk(chosen: Settings) -> dict[str, object]:
+        return chosen.state()['options'][0]
+
+    # No folder of the machine is looked for: nothing said, nothing taken.
+    home = tmp_path / 'home'
+    (home / 'Library' / 'Android' / 'sdk').mkdir(parents=True)
+    monkeypatch.setenv('HOME', str(home))
+    monkeypatch.setenv('USERPROFILE', str(home))
+    assert Settings().value('ANDROID_HOME') == ''
+    assert sdk(Settings())['placeholder'] == ''
+    # What the environment this runs in says is taken, and the page is told
+    # the variable, not what is in it.
+    monkeypatch.setenv('ANDROID_HOME', str(tmp_path))
+    assert Settings().value('ANDROID_HOME') == str(tmp_path)
     assert Settings().problem('android') == ''
-    # What the environment this runs in says comes before what is found.
-    monkeypatch.setenv('ANDROID_HOME', '/from/the/shell')
-    assert Settings().value('ANDROID_HOME') == '/from/the/shell'
-    # And what is set here before both.
+    assert sdk(Settings()) == {
+        'name': 'ANDROID_HOME', 'title': 'Android SDK', 'kind': 'folder',
+        'platforms': ['android'], 'value': '',
+        'placeholder': '$ANDROID_HOME', 'problem': ''}
+    assert str(tmp_path) not in str(Settings().state())
+    # The build has it already: it is not written into its configuration.
+    assert Settings().environment('android') == {}
+    # What is set here comes first.
     assert Settings({'ANDROID_HOME': '/set'}).value('ANDROID_HOME') == '/set'
-    state = Settings({'ANDROID_HOME': '/set'}).state()['options'][0]
-    assert (state['name'], state['value'], state['found']) == (
-        'ANDROID_HOME', '/set', '/from/the/shell')
+    assert Settings({'ANDROID_HOME': '/set'}).environment('android') == {
+        'ANDROID_HOME': '/set'}
+
+
+def test_a_folder_can_be_written_from_the_home_folder(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / 'sdk').mkdir()
+    monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.setenv('USERPROFILE', str(tmp_path))
+    chosen = settings.of({'values': {
+        'ANDROID_HOME': '~/sdk', 'ANDROID_API_LEVEL': '~26'}})
+    assert chosen.environment('android') == {
+        'ANDROID_HOME': str(tmp_path / 'sdk'), 'ANDROID_API_LEVEL': '~26'}
+    assert chosen.problem('android') == ''
+    # Kept and shown as it was written.
+    assert chosen.values['ANDROID_HOME'] == '~/sdk'
+    assert chosen.state()['options'][0]['value'] == '~/sdk'
+
+
+def test_what_a_build_takes_without_a_setting_is_a_word_or_two() -> None:
+    options = {option['name']: option
+               for option in Settings().state()['options']}
+    assert {name: option['placeholder']
+            for name, option in options.items()} == {
+        'ANDROID_HOME': '', 'ANDROID_NDK_HOME': 'newest in the SDK',
+        'ANDROID_API_LEVEL': '24', 'IPHONEOS_DEPLOYMENT_TARGET': '13.0',
+        'MACOSX_DEPLOYMENT_TARGET': ''}
+    assert all(set(option) == {
+        'name', 'title', 'kind', 'platforms', 'value', 'placeholder',
+        'problem'} for option in options.values())
 
 
 def test_android_needs_its_sdk(tmp_path: Path) -> None:
-    assert 'need the Android SDK' in Settings().problem('android')
-    assert 'no folder' in Settings(
-        {'ANDROID_HOME': str(tmp_path / 'gone')}).problem('android')
+    gone = Settings({'ANDROID_HOME': str(tmp_path / 'gone')})
+    assert Settings().problem('android') == \
+        'Android needs the Android SDK: see Settings'
+    assert Settings().state()['options'][0]['problem'] == 'required'
+    # Said without the folder: that is on the screen where it was typed.
+    assert gone.problem('android') == \
+        'The Android SDK is no folder: see Settings'
+    assert gone.state()['options'][0]['problem'] == 'no folder'
     assert Settings({'ANDROID_HOME': str(tmp_path)}).problem('android') == ''
     assert Settings().problem('ios') == ''
     request = builds.BuildRequest(
         builds.Source('version', '2.3.2'), (), ('android',), ('cp313',))
-    with pytest.raises(builds.BuildError, match='need the Android SDK'):
+    with pytest.raises(builds.BuildError, match='needs the Android SDK'):
         builds.check(request, Settings())
 
 

@@ -21,6 +21,15 @@ def web_root() -> Path:
     return _bundled('web', CHECKOUT / 'build' / 'web')
 
 
+def shown(path: Path) -> str:
+    # A path as the page shows it: from the home folder as ~, so the name
+    # of who runs it is not on the screen.
+    try:
+        return (Path('~') / path.relative_to(Path.home())).as_posix()
+    except ValueError:
+        return str(path)
+
+
 class Project:
     # The folder `uv run projectk` was started in: a ksproject project.
 

@@ -13,9 +13,9 @@ struct OptionList {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.gap) {
-            SectionTitle(title: "Environment of every build", detail: "kept in .projectk of the project")
+            SectionTitle(title: "Environment")
             if workbench.options.isEmpty {
-                Text(workbench.isLoaded ? "There is nothing to set." : "…")
+                Text(workbench.isLoaded ? "Nothing to set." : "…")
                     .foregroundStyle(.secondary)
             }
             ForEach(workbench.options) { option in

@@ -16,9 +16,10 @@ struct MergedPatchView {
         let files = workbench.mergedFiles
         let settings = workbench.mergedSettings
         VStack(alignment: .leading, spacing: Theme.gap) {
-            SectionTitle(title: "Merged patch", detail: detail)
+            SectionTitle(title: "Summary", detail: detail)
+                .frame(minHeight: Theme.titleRow)
             if files.isEmpty && settings.isEmpty {
-                Text("No patch is enabled: Kivy is built as it is.")
+                Text("No patch enabled.")
                     .font(Theme.detail)
                     .foregroundStyle(.secondary)
             } else {
