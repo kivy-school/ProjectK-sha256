@@ -8,8 +8,12 @@ import ProjectKModel
 
 enum Theme {
     static let accent = Color(hex: 0x3D7BF4)
-    static let page = DynamicShapeStyle(light: Color(hex: 0xF4F5F8), dark: Color(hex: 0x17191E))
+    static let page = DynamicShapeStyle(light: Color(hex: 0xFAFBFC), dark: Color(hex: 0x121418))
+    static let panel = DynamicShapeStyle(light: Color(hex: 0xF1F2F5), dark: Color(hex: 0x17191E))
     static let card = DynamicShapeStyle(light: Color(hex: 0xFFFFFF), dark: Color(hex: 0x20232A))
+    /// A checkbox that is off: its inside and its edge.
+    static let box = DynamicShapeStyle(light: Color(hex: 0xFFFFFF), dark: Color(hex: 0x15171B))
+    static let boxEdge = DynamicShapeStyle(light: Color(hex: 0x9AA0AA), dark: Color(hex: 0x6E7480))
     static let log = DynamicShapeStyle(light: Color(hex: 0x1B1E24), dark: Color(hex: 0x0F1114))
     static let logText = Color(hex: 0xC9D1D9)
     static let logStep = Color(hex: 0x7FB4FF)
@@ -17,7 +21,8 @@ enum Theme {
     static let good = Color(hex: 0x2DA44E)
     static let bad = Color(hex: 0xD1242F)
 
-    static let pad = 20.0
+    static let pad = 16.0
+    static let sideBarWidth = 320.0
     static let gap = 10.0
     static let corner = 8.0
     /// A row's padding at its sides.
@@ -30,6 +35,7 @@ enum Theme {
     /// The least a row is high: what a finger needs.
     static let row = 44.0
 
+    static let title = Font.system(size: 20, weight: .semibold)
     static let heading = Font.system(size: 11, weight: .semibold)
     static let body = Font.system(size: 13)
     static let detail = Font.system(size: 11)

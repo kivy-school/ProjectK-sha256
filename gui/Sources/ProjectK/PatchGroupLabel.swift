@@ -17,14 +17,19 @@ struct PatchGroupLabel {
         let workbench = self.workbench
         let group = self.group
         let offered = workbench.offeredCount(in: group)
-        let isOn = Binding(
-            get: { workbench.isEnabled(group) },
-            set: { workbench.setPatches(group.name, enabled: $0) }
-        )
-        HStack(spacing: Theme.gap) {
-            Toggle(isOn: isOn)
-                .toggleStyle(.checkbox)
-                .disabled(offered == 0)
+        let enabled = workbench.enabledCount(in: group)
+        let isOn = workbench.isEnabled(group)
+        HStack(spacing: 6) {
+            // All of the group on, or all of it off. The row around it opens
+            // and closes the group; a press here does not reach it.
+            CheckBox(isOn: isOn, isMixed: enabled > 0 && !isOn)
+                .opacity(offered == 0 ? 0.4 : 1)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    if offered > 0 {
+                        workbench.setPatches(group.name, enabled: !isOn)
+                    }
+                }
             VStack(alignment: .leading, spacing: 2) {
                 Text(group.title)
                     .bold()
@@ -35,7 +40,7 @@ struct PatchGroupLabel {
                 }
             }
             Spacer()
-            Text(offered == 0 ? "none for Kivy \(workbench.version)" : "\(workbench.enabledCount(in: group)) of \(offered)")
+            Text(offered == 0 ? "none for Kivy \(workbench.version)" : "\(enabled) of \(offered)")
                 .font(Theme.detail)
                 .foregroundStyle(.secondary)
         }

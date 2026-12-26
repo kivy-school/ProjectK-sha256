@@ -32,7 +32,7 @@ struct PatchRow {
                     }
                 }
             }
-            .toggleStyle(.checkbox)
+            .toggleStyle(BoxToggleStyle())
             .disabled(!offered)
             Spacer()
             Text(offered ? "Kivy \(patch.kivy)" : "not for Kivy \(workbench.version): \(patch.kivy)")

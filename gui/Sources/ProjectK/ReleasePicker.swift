@@ -15,7 +15,7 @@ struct ReleasePicker {
         let version = Binding(get: { workbench.version }, set: { workbench.pick(version: $0) })
         let count = workbench.versions.count
         VStack(alignment: .leading, spacing: Theme.gap) {
-            SectionTitle(title: "Kivy release", detail: count == 0 ? "" : "\(count) releases on PyPI")
+            SectionTitle(title: "Kivy release", detail: count == 0 ? "" : "\(count) on PyPI")
             if workbench.versions.isEmpty {
                 Text(workbench.isLoaded ? "No release could be listed." : "Asking PyPI…")
                     .foregroundStyle(.secondary)

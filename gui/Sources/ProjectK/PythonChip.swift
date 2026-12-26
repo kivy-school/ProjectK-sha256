@@ -21,7 +21,7 @@ struct PythonChip {
         )
         Toggle(isOn: isOn) {
             Text(version)
-                .frame(width: 64, height: 30)
+                .frame(maxWidth: .infinity, minHeight: 30)
         }
         .toggleStyle(.button)
     }

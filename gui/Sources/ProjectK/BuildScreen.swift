@@ -6,8 +6,8 @@
 import NucleantUI
 import ProjectKModel
 
-/// The screen a build is followed on: where it is, what it prints, and the
-/// wheels it leaves in the wheelhouse.
+/// The screen a build is followed on: where it is, what it was asked to
+/// build, what it prints, and the wheels it leaves in the wheelhouse.
 @View
 struct BuildScreen {
     let workbench: Workbench
@@ -15,7 +15,13 @@ struct BuildScreen {
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.pad) {
             if let build = workbench.build {
-                BuildHeader(build: build, wheelhouse: workbench.wheelhouseInProject, cancel: cancel)
+                VStack(alignment: .leading, spacing: 6) {
+                    BuildStatusLine(build: build)
+                    Text(order(of: build))
+                        .font(Theme.detail)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
                 BuildLog(lines: build.lines)
                 WheelsView(wheelhouse: workbench.wheelhouseInProject, wheels: workbench.wheels, built: build.wheels)
             } else {
@@ -29,8 +35,11 @@ struct BuildScreen {
         .navigationTitle("Build")
     }
 
-    private func cancel() {
-        let workbench = self.workbench
-        Task { await workbench.cancelBuild() }
+    /// What it was asked to build.
+    private func order(of build: BuildRun) -> String {
+        guard let order = build.order else { return "Build \(build.number)" }
+        let patches = order.patches.isEmpty ? "as released" : "with \(order.patches.joined(separator: ", "))"
+        let target = "\(order.platforms.joined(separator: ", ")) · \(order.pythons.joined(separator: ", "))"
+        return "Build \(build.number): Kivy \(order.kivy) \(patches) · \(target)"
     }
 }

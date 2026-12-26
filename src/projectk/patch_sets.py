@@ -21,6 +21,8 @@ class PatchSetError(Exception):
 class PatchFolder:
     # The releases of Kivy this is for.
     kivy: SpecifierSet
+    # The same, as the manifest says it.
+    text: str
     # The patch files for them, laid out as Kivy's source is; None for a
     # patch that changes only how Kivy is built.
     path: Path | None
@@ -67,7 +69,7 @@ class PatchNode:
 
     @property
     def kivy(self) -> str:
-        return ' || '.join(str(folder.kivy) for folder in self.folders)
+        return ' || '.join(folder.text for folder in self.folders)
 
     def leaves(self) -> Iterator[PatchNode]:
         # The patches of the subtree, in the order they are merged in.
@@ -102,7 +104,7 @@ def load(
         path = folder / entry['folder'] if 'folder' in entry else None
         if path is not None and not path.is_dir():
             raise PatchSetError('{}: there is no {}'.format(manifest, path))
-        folders.append(PatchFolder(kivy, path))
+        folders.append(PatchFolder(kivy, str(entry['kivy']), path))
     children = tuple(
         load(child, '{}/{}'.format(name, child.name), configuration)
         for child in sorted(folder.iterdir())

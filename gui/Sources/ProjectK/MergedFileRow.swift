@@ -11,17 +11,16 @@ struct MergedFileRow {
     let file: MergedFile
 
     var body: some View {
-        HStack(spacing: Theme.gap) {
+        VStack(alignment: .leading, spacing: 1) {
             Text(file.path)
                 .font(Theme.mono)
                 .lineLimit(1)
-            Spacer()
             Text(file.patches.joined(separator: " + "))
                 .font(Theme.detail)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
         }
-        .padding(.horizontal, Theme.rowPad)
-        .padding(.vertical, 5)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
     }
 }

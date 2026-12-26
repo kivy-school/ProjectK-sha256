@@ -16,8 +16,7 @@ struct ActionButton {
             Text(title)
                 .bold()
                 .foregroundStyle(.white)
-                .padding(.horizontal, 22)
-                .frame(minWidth: 150, minHeight: Theme.row)
+                .frame(maxWidth: .infinity, minHeight: Theme.row)
                 .background(color)
                 .cornerRadius(Theme.corner)
         }

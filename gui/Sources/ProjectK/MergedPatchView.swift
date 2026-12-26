@@ -19,6 +19,7 @@ struct MergedPatchView {
             SectionTitle(title: "Merged patch", detail: detail)
             if files.isEmpty && settings.isEmpty {
                 Text("No patch is enabled: Kivy \(workbench.version) is built as it was released.")
+                    .font(Theme.detail)
                     .foregroundStyle(.secondary)
             } else {
                 VStack(alignment: .leading, spacing: 0) {
@@ -41,7 +42,6 @@ struct MergedPatchView {
         let files = workbench.mergedFiles.count
         let settings = workbench.mergedSettings.count
         guard files + settings > 0 else { return "" }
-        return "\(files) \(files == 1 ? "file" : "files") of Kivy \(workbench.version), "
-            + "\(settings) build \(settings == 1 ? "setting" : "settings")"
+        return "\(files) \(files == 1 ? "file" : "files"), \(settings) build \(settings == 1 ? "setting" : "settings")"
     }
 }

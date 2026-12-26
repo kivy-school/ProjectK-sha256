@@ -6,8 +6,8 @@
 import NucleantUI
 import ProjectKModel
 
-/// The app: the patches to pick from, and over them the build once one is
-/// started.
+/// The app: the side bar with what to build, and beside it the patches,
+/// with the build pushed over them once one is started.
 @View
 struct RootView {
     @State private var workbench = Workbench()
@@ -15,11 +15,24 @@ struct RootView {
 
     var body: some View {
         let workbench = self.workbench
-        NavigationStack(path: $path) {
-            PatchScreen(workbench: workbench, showBuild: showBuild)
-                .navigationDestination(for: Screen.self) { _ in
-                    BuildScreen(workbench: workbench)
+        VStack(spacing: 0) {
+            if let problem = workbench.problem {
+                ProblemBanner(message: problem, dismiss: workbench.dismissProblem)
+            }
+            HStack(spacing: 0) {
+                SideBar(workbench: workbench, showBuild: showBuild)
+                    .frame(width: Theme.sideBarWidth)
+                    .frame(maxHeight: .infinity)
+                    .background(Theme.panel)
+                Divider()
+                NavigationStack(path: $path) {
+                    PatchScreen(workbench: workbench)
+                        .navigationDestination(for: Screen.self) { _ in
+                            BuildScreen(workbench: workbench)
+                        }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
         }
         .font(Theme.body)
         .tint(Theme.accent)
