@@ -6,6 +6,7 @@ from . import views
 
 urlpatterns: list[URLPattern] = [
     path('', views.index),
+    path('favicon.ico', views.no_icon),
     path('api/state', views.state),
     path('api/preview', views.preview),
     path('api/builds', views.start),

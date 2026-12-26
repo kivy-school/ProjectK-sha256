@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .patch_sets import PatchSet, PatchSetError
+from .patch_sets import PatchNode, PatchSetError
 
 # What PyPatcher reads as a patch; any other file in a set is left out.
 PATCH_SUFFIXES: tuple[str, ...] = ('.py', '.pyi', '.pyx', '.pxd', '.pxi')
@@ -18,8 +18,8 @@ _ADD_FILE = re.compile(r'(?m)^(?:\w+\.)?add_file\(\s*\)')
 class MergedFile:
     # Relative to the folder of the merged patch, as in Kivy's source.
     path: str
-    # The sets it is made of, in the order they are merged in.
-    sets: list[str]
+    # The patches it is made of, in the order they are merged in.
+    patches: list[str]
 
 
 @dataclass
@@ -42,17 +42,18 @@ def _leading(text: str) -> tuple[list[str], str]:
 
 
 def join(parts: list[tuple[str, str]]) -> str:
-    # One patch file from the patch files several sets have for one file of
-    # Kivy: `parts` is (name of the set, text of its file). PyPatcher merges
-    # the statements of a patch into the file one by one, so the sets'
-    # statements after each other say the same as the sets applied in turn.
+    # One patch file from the patch files several patches have for one file
+    # of Kivy: `parts` is (name of the patch, text of its file). PyPatcher
+    # merges the statements of a patch into the file one by one, so the
+    # patches' statements after each other say the same as the patches
+    # applied in turn.
     if len(parts) == 1:
         return parts[0][1]
     adding = [name for name, text in parts if _ADD_FILE.search(text)]
     if adding:
         raise PatchSetError(
-            '{} adds this file with add_file(), so no other set can patch '
-            'it: {}'.format(
+            '{} adds this file with add_file(), so no other patch can '
+            'change it: {}'.format(
                 adding[0], ', '.join(name for name, _ in parts)))
     top: list[str] = []
     bodies: list[str] = []
@@ -61,14 +62,14 @@ def join(parts: list[tuple[str, str]]) -> str:
         for line in comments:
             if line and line not in top:
                 top.append(line)
-        bodies.append('# ---- patch set: {} ----\n{}'.format(
+        bodies.append('# ---- patch: {} ----\n{}'.format(
             name, rest if rest.endswith('\n') else rest + '\n'))
     return '\n'.join(top + [''] if top else []) + '\n\n'.join(bodies)
 
 
 def merge_config(base: dict[str, Any], more: dict[str, Any]) -> dict[str, Any]:
     # Tables are merged key by key, a list is added to, any other value is
-    # replaced: the set named later has the last word.
+    # replaced: the patch that comes later has the last word.
     merged = dict(base)
     for key, value in more.items():
         current = merged.get(key)
@@ -82,23 +83,24 @@ def merge_config(base: dict[str, Any], more: dict[str, Any]) -> dict[str, Any]:
     return merged
 
 
-def merge(sets: list[PatchSet], version: str, out: Path) -> Merged:
-    # The patches the sets have for this release of Kivy, as one folder of
-    # patches for PyPatcher. `out` is made again from nothing.
+def merge(patches: list[PatchNode], version: str, out: Path) -> Merged:
+    # What the patches have for this release of Kivy, as one folder of
+    # patch files for PyPatcher: the one big patch. `out` is made again
+    # from nothing.
     parts: dict[str, list[tuple[str, str]]] = {}
     merged = Merged(out)
-    for patch_set in sets:
-        folder = patch_set.folder_for(version)
-        if folder is None:
+    for patch in patches:
+        if not patch.is_for(version):
             raise PatchSetError('{} has no patches for Kivy {}'.format(
-                patch_set.name, version))
-        for path in sorted(folder.rglob('*')):
+                patch.name, version))
+        folder = patch.folder_for(version)
+        for path in sorted(folder.rglob('*')) if folder is not None else ():
             if path.is_file() and path.suffix in PATCH_SUFFIXES:
                 parts.setdefault(
                     path.relative_to(folder).as_posix(), []).append(
-                        (patch_set.name, path.read_text(encoding='utf-8')))
+                        (patch.name, path.read_text(encoding='utf-8')))
         merged.cibuildwheel = merge_config(
-            merged.cibuildwheel, patch_set.cibuildwheel)
+            merged.cibuildwheel, patch.cibuildwheel)
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)

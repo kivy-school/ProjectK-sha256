@@ -71,31 +71,54 @@ def test_state_says_what_can_be_picked(
     state = page.get('/api/state').json()
     assert state['versions'] == VERSIONS
     assert state['wheelhouse'] == str(space.project.wheelhouse)
-    vulkan = {entry['name']: entry for entry in state['sets']}['kivy-vulkan']
-    assert vulkan['versions'] == ['2.3.2', '2.3.1']
+    vulkan = {entry['name']: entry for entry in state['tree']}['kivy-vulkan']
+    assert [child['name'] for child in vulkan['children']] == [
+        'kivy-vulkan/external-providers', 'kivy-vulkan/image-save',
+        'kivy-vulkan/no-sdl']
+    for child in vulkan['children']:
+        assert child['versions'] == ['2.3.2', '2.3.1']
+        assert child['children'] == []
     assert state['hostPlatform'] in [
         entry['name'] for entry in state['platforms'] if entry['available']]
     assert state['hostPython'] in state['pythons']
+    by_name = {entry['name']: entry for entry in state['platforms']}
+    assert 'cp313' in by_name['ios']['pythons']
+    assert 'cp310' not in by_name['ios']['pythons']
+    assert 'cp310' in by_name['macos']['pythons']
     assert state['build'] is None
 
 
 def test_preview_lists_the_merged_patch(page: Client) -> None:
     preview = post(page, '/api/preview', {
-        'kivy': '2.3.1', 'sets': ['kivy-vulkan']}).json()
-    assert {'path': 'kivy/core/__init__.py', 'sets': ['kivy-vulkan']} \
-        in preview['files']
+        'kivy': '2.3.1', 'patches': ['kivy-vulkan']}).json()
+    assert preview['files'] == [
+        {'path': 'kivy/core/__init__.py',
+         'patches': ['kivy-vulkan/external-providers']},
+        {'path': 'kivy/core/image/__init__.py',
+         'patches': ['kivy-vulkan/image-save']}]
     assert preview['cibuildwheel']['environment']['USE_SDL2'] == '0'
+    # One patch of the group: only what it says.
+    preview = post(page, '/api/preview', {
+        'kivy': '2.3.1', 'patches': ['kivy-vulkan/image-save']}).json()
+    assert [file['path'] for file in preview['files']] == [
+        'kivy/core/image/__init__.py']
+    assert preview['cibuildwheel'] == {}
 
 
 def test_what_cannot_be_built_is_said(page: Client) -> None:
     response = post(page, '/api/builds', {
-        'kivy': '3.0.0', 'sets': ['kivy-vulkan'],
+        'kivy': '3.0.0', 'patches': ['kivy-vulkan'],
         'platforms': ['macos'], 'pythons': ['cp313']})
     assert response.status_code == 400
     assert 'no patches for Kivy 3.0.0' in response.json()['error']
     response = post(page, '/api/builds', {
-        'kivy': '2.3.2', 'sets': [], 'platforms': [], 'pythons': ['cp313']})
+        'kivy': '2.3.2', 'patches': [], 'platforms': [],
+        'pythons': ['cp313']})
     assert 'no platform' in response.json()['error']
+    response = post(page, '/api/builds', {
+        'kivy': '2.3.2', 'patches': [], 'platforms': ['pyodide'],
+        'pythons': ['cp310']})
+    assert 'none of them is chosen' in response.json()['error']
     assert page.get('/api/builds/1').status_code == 404
 
 

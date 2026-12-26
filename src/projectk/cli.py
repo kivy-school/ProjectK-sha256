@@ -72,19 +72,19 @@ def serve(project: Project, port: int, browser: bool) -> int:
 def request_of(args: argparse.Namespace) -> BuildRequest:
     return BuildRequest(
         kivy=args.kivy,
-        sets=tuple(args.set),
+        patches=tuple(args.patch),
         platforms=tuple(args.platform) or (builds.host_platform(),),
         pythons=tuple(args.python) or (builds.HOST_PYTHON,))
 
 
 def build(project: Project, args: argparse.Namespace) -> int:
-    available = patch_sets.discover(patch_sets_root())
+    tree = patch_sets.discover(patch_sets_root())
     runner = Runner(say)
     try:
         if args.command == 'patch':
-            builds.prepare(request_of(args), project, available, runner)
+            builds.prepare(request_of(args), project, tree, runner)
         else:
-            builds.build(request_of(args), project, available, runner)
+            builds.build(request_of(args), project, tree, runner)
     except KeyboardInterrupt:
         runner.cancel()
         return 130
@@ -94,17 +94,24 @@ def build(project: Project, args: argparse.Namespace) -> int:
     return 0
 
 
-def sets() -> int:
-    for patch_set in patch_sets.discover(patch_sets_root()):
-        say('{:16} Kivy {:12} {}'.format(
-            patch_set.name, patch_set.kivy, patch_set.title))
+def patches() -> int:
+    # The tree of patches, a group above what is in it.
+    def show(node: patch_sets.PatchNode, depth: int) -> None:
+        say('{:44} {:16} {}'.format(
+            '  ' * depth + node.name.rsplit('/', 1)[-1],
+            '' if node.is_group else 'Kivy ' + node.kivy, node.title))
+        for child in node.children:
+            show(child, depth + 1)
+
+    for node in patch_sets.discover(patch_sets_root()):
+        show(node, 0)
     return 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog='projectk',
-        description='Builds Kivy wheels from a release and the patch sets '
+        description='Builds Kivy wheels from a release and the patches '
                     'picked for it, into ./wheelhouse. Without a command, '
                     'serves the GUI and opens it in the browser.')
     parser.add_argument(
@@ -117,15 +124,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         '--no-browser', action='store_true',
         help='serve the GUI without opening it')
     commands = parser.add_subparsers(dest='command')
-    commands.add_parser('sets', help='list the patch sets')
+    commands.add_parser('patches', help='list the tree of patches')
     for name, text in (
             ('build', 'patch a release and build its wheels'),
             ('patch', 'patch a release and stop there')):
         command = commands.add_parser(name, help=text)
         command.add_argument('kivy', help='the release of Kivy, like 2.3.2')
         command.add_argument(
-            '--set', action='append', default=[], metavar='NAME',
-            help='a patch set; several are merged in this order')
+            '--patch', action='append', default=[], metavar='NAME',
+            help='a patch, or a group for all that is in it, like '
+                 'kivy-vulkan or kivy-vulkan/no-sdl')
         command.add_argument(
             '--platform', action='append', default=[], metavar='NAME',
             choices=[platform.name for platform in builds.PLATFORMS],
@@ -138,8 +146,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     project = Project(args.project)
-    if args.command == 'sets':
-        return sets()
+    if args.command == 'patches':
+        return patches()
     if args.command in ('build', 'patch'):
         return build(project, args)
     return serve(project, args.port, not args.no_browser)

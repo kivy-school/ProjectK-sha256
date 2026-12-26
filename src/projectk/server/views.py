@@ -52,6 +52,10 @@ def index(request: HttpRequest) -> HttpResponseBase:
     return response
 
 
+def no_icon(request: HttpRequest) -> HttpResponseBase:
+    return HttpResponse(status=204)
+
+
 def asset(request: HttpRequest, path: str) -> HttpResponseBase:
     response = serve(request, path, document_root=str(web_root()))
     if isinstance(response, FileResponse):
@@ -112,7 +116,7 @@ def state(request: HttpRequest) -> HttpResponseBase:
 def preview(request: HttpRequest) -> HttpResponseBase:
     data = body(request)
     return JsonResponse(current().preview(
-        str(data.get('kivy', '')), list(names(data, 'sets'))))
+        str(data.get('kivy', '')), list(names(data, 'patches'))))
 
 
 @api(('POST',))
@@ -120,7 +124,7 @@ def start(request: HttpRequest) -> HttpResponseBase:
     data = body(request)
     job = current().start(BuildRequest(
         kivy=str(data.get('kivy', '')),
-        sets=names(data, 'sets'),
+        patches=names(data, 'patches'),
         platforms=names(data, 'platforms'),
         pythons=names(data, 'pythons')))
     return JsonResponse({'build': job.number})

@@ -6,7 +6,7 @@ import pytest
 from py_patcher import patch_source
 
 from projectk import merge, patch_sets
-from projectk.patch_sets import PatchSet, PatchSetError
+from projectk.patch_sets import PatchNode, PatchSetError
 from projectk.paths import patch_sets_root
 
 ORIGINAL: str = '''
@@ -29,7 +29,7 @@ def pick(a):
 '''
 
 FIRST: str = '''# cython: language_level=3
-"""What the first set does."""
+"""What the first patch does."""
 from py_patcher import *
 
 LIMIT = 2
@@ -43,7 +43,7 @@ class Image:
         replace('self._texture', 'self.texture')
 '''
 
-SECOND: str = '''"""What the second set does."""
+SECOND: str = '''"""What the second patch does."""
 from py_patcher import *
 import sys
 
@@ -61,17 +61,54 @@ def more():
 '''
 
 
-def make_set(root: Path, name: str, kivy: str, files: dict[str, str]) -> PatchSet:
-    folder = root / name
-    for relative, text in files.items():
+def write_patch(
+        folder: Path, kivy: str, files: dict[str, str] | None = None,
+) -> None:
+    # A patch: a leaf of the tree. Without files it changes only the build.
+    folder.mkdir(parents=True, exist_ok=True)
+    for relative, text in (files or {}).items():
         path = folder / 'patches' / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
     (folder / 'patchset.toml').write_text(
-        'title = "{0}"\n[[patches]]\nkivy = "{1}"\nfolder = "patches"\n'
-        '[cibuildwheel.environment]\n{2} = "1"\n'.format(
-            name, kivy, name.upper()))
-    return patch_sets.load(folder)
+        'title = "{0}"\n[[patches]]\nkivy = "{1}"\n{2}'
+        '[cibuildwheel.environment]\n{3} = "1"\n'.format(
+            folder.name, kivy, 'folder = "patches"\n' if files else '',
+            folder.name.upper()))
+
+
+def write_group(folder: Path, configuration: str = '') -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / 'patchset.toml').write_text(
+        'title = "{}"\n{}'.format(folder.name, configuration))
+
+
+def make_patch(
+        root: Path, name: str, kivy: str, files: dict[str, str],
+) -> PatchNode:
+    write_patch(root / name, kivy, files)
+    return patch_sets.load(root / name, name)
+
+
+def make_tree(root: Path) -> list[PatchNode]:
+    # kind/
+    #   first       2.3.x, patches kivy/a.py
+    #   deeper/
+    #     second    2.3.1 and later, patches kivy/a.py
+    #     build     3.x, no files
+    # alone         2.3.x
+    write_group(root / 'kind', '[cibuildwheel.environment]\nKIND = "1"\n')
+    write_patch(root / 'kind' / 'first', '==2.3.*', {'kivy/a.py': FIRST})
+    write_group(root / 'kind' / 'deeper')
+    write_patch(root / 'kind' / 'deeper' / 'second', '>=2.3.1,<3.0',
+                {'kivy/a.py': SECOND})
+    write_patch(root / 'kind' / 'deeper' / 'build', '>=3.0')
+    write_patch(root / 'alone', '==2.3.*', {'kivy/b.py': FIRST})
+    return patch_sets.discover(root)
+
+
+def names(patches: list[PatchNode]) -> list[str]:
+    return [patch.name for patch in patches]
 
 
 def test_joined_patches_say_what_both_say() -> None:
@@ -90,20 +127,20 @@ def test_one_part_is_left_as_it_is() -> None:
     assert merge.join([('first', FIRST)]) == FIRST
 
 
-def test_a_file_one_set_adds_cannot_be_patched_by_another() -> None:
+def test_a_file_one_patch_adds_cannot_be_changed_by_another() -> None:
     adding = 'from py_patcher import *\nadd_file()\nVALUE = 1\n'
     with pytest.raises(PatchSetError, match='first adds this file'):
         merge.join([('first', adding), ('second', SECOND)])
 
 
 def test_merge_writes_one_folder(tmp_path: Path) -> None:
-    first = make_set(tmp_path / 'sets', 'first', '==2.3.*', {
+    first = make_patch(tmp_path / 'tree', 'first', '==2.3.*', {
         'kivy/a.py': FIRST, 'kivy/only_first.pyx': 'from py_patcher import *\n',
         'kivy/notes.txt': 'not a patch'})
-    second = make_set(tmp_path / 'sets', 'second', '>=2.3.1', {
+    second = make_patch(tmp_path / 'tree', 'second', '>=2.3.1', {
         'kivy/a.py': SECOND})
     merged = merge.merge([first, second], '2.3.2', tmp_path / 'out')
-    assert [(file.path, file.sets) for file in merged.files] == [
+    assert [(file.path, file.patches) for file in merged.files] == [
         ('kivy/a.py', ['first', 'second']),
         ('kivy/only_first.pyx', ['first'])]
     assert not (tmp_path / 'out' / 'kivy' / 'notes.txt').exists()
@@ -113,14 +150,71 @@ def test_merge_writes_one_folder(tmp_path: Path) -> None:
     assert 'def load(self):' in patch_source(ORIGINAL, text)
 
 
-def test_a_set_without_patches_for_the_release_is_refused(
+def test_a_patch_that_is_not_for_the_release_is_refused(
         tmp_path: Path) -> None:
-    first = make_set(tmp_path, 'first', '==2.3.*', {'kivy/a.py': FIRST})
+    first = make_patch(tmp_path, 'first', '==2.3.*', {'kivy/a.py': FIRST})
     assert patch_sets.select([first], ['first'], '2.3.0') == [first]
     with pytest.raises(PatchSetError, match='no patches for Kivy 3.0.0'):
         patch_sets.select([first], ['first'], '3.0.0')
-    with pytest.raises(PatchSetError, match='no patch set other'):
+    with pytest.raises(PatchSetError, match='no patch other'):
         patch_sets.select([first], ['other'], '2.3.0')
+
+
+def test_the_tree_is_groups_above_patches(tmp_path: Path) -> None:
+    tree = make_tree(tmp_path)
+    assert names(tree) == ['alone', 'kind']
+    kind = tree[1]
+    assert kind.is_group and not tree[0].is_group
+    assert names(list(kind.children)) == ['kind/deeper', 'kind/first']
+    assert names(list(kind.leaves())) == [
+        'kind/deeper/build', 'kind/deeper/second', 'kind/first']
+    # What a group adds to the build, the patches under it add.
+    second = kind.children[0].children[1]
+    assert second.cibuildwheel == {
+        'environment': {'KIND': '1', 'SECOND': '1'}}
+    assert tree[0].cibuildwheel == {'environment': {'ALONE': '1'}}
+    # A patch without files is for its releases all the same.
+    build = kind.children[0].children[0]
+    assert build.is_for('3.0.0') and build.folder_for('3.0.0') is None
+
+
+def test_a_group_stands_for_its_patches_for_the_release(
+        tmp_path: Path) -> None:
+    tree = make_tree(tmp_path)
+    assert names(patch_sets.select(tree, ['kind'], '2.3.2')) == [
+        'kind/deeper/second', 'kind/first']
+    assert names(patch_sets.select(tree, ['kind'], '2.3.0')) == ['kind/first']
+    assert names(patch_sets.select(tree, ['kind'], '3.0.0')) == [
+        'kind/deeper/build']
+    # The order is the tree's, however they are named.
+    assert names(patch_sets.select(
+        tree, ['kind/first', 'alone', 'kind/deeper'], '2.3.2')) == [
+            'alone', 'kind/deeper/second', 'kind/first']
+    with pytest.raises(PatchSetError, match='kind has no patches for Kivy 2'):
+        patch_sets.select(tree, ['kind'], '2.2.0')
+    with pytest.raises(PatchSetError, match='it is for'):
+        patch_sets.select(tree, ['kind/deeper/second'], '2.3.0')
+
+
+def test_a_patch_without_files_only_changes_the_build(tmp_path: Path) -> None:
+    tree = make_tree(tmp_path / 'tree')
+    chosen = patch_sets.select(tree, ['kind/deeper'], '3.0.0')
+    merged = merge.merge(chosen, '3.0.0', tmp_path / 'out')
+    assert merged.files == []
+    assert merged.cibuildwheel == {
+        'environment': {'KIND': '1', 'BUILD': '1'}}
+
+
+def test_a_manifest_is_a_group_or_a_patch(tmp_path: Path) -> None:
+    write_group(tmp_path / 'empty')
+    with pytest.raises(PatchSetError, match='neither'):
+        patch_sets.discover(tmp_path)
+    write_patch(tmp_path / 'empty' / 'under', '==2.3.*')
+    assert names(patch_sets.discover(tmp_path)) == ['empty']
+    (tmp_path / 'empty' / 'patchset.toml').write_text(
+        '[[patches]]\nkivy = "==2.3.*"\n')
+    with pytest.raises(PatchSetError, match='no \\[\\[patches\\]\\] of its own'):
+        patch_sets.discover(tmp_path)
 
 
 def test_later_configuration_has_the_last_word() -> None:
@@ -132,10 +226,16 @@ def test_later_configuration_has_the_last_word() -> None:
 
 
 def test_kivy_vulkan_is_for_2_3_1_and_what_comes_after() -> None:
-    sets = {patch_set.name: patch_set
-            for patch_set in patch_sets.discover(patch_sets_root())}
-    vulkan = sets['kivy-vulkan']
-    for version in ('2.3.1', '2.3.2', '2.3.3', '2.4.0'):
-        assert vulkan.folder_for(version) is not None
-    for version in ('2.2.1', '2.3.0', '3.0.0'):
-        assert vulkan.folder_for(version) is None
+    tree = patch_sets.discover(patch_sets_root())
+    vulkan = {node.name: node for node in tree}['kivy-vulkan']
+    assert names(list(vulkan.leaves())) == [
+        'kivy-vulkan/external-providers', 'kivy-vulkan/image-save',
+        'kivy-vulkan/no-sdl']
+    for patch in vulkan.leaves():
+        for version in ('2.3.1', '2.3.2', '2.3.3', '2.4.0'):
+            assert patch.is_for(version), (patch.name, version)
+        for version in ('2.2.1', '2.3.0', '3.0.0'):
+            assert not patch.is_for(version), (patch.name, version)
+    # The whole of it is one file of patches and a build without SDL.
+    assert names(patch_sets.select(tree, ['kivy-vulkan'], '2.3.2')) == names(
+        list(vulkan.leaves()))

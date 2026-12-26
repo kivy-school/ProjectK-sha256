@@ -1,7 +1,7 @@
 [project]
 name = "projectk"
 version = "0.1.0"
-description = "Builds Kivy wheels from a release and the patch sets picked for it"
+description = "Builds Kivy wheels from a release and the patches picked for it"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "psychowasp" }]
@@ -31,7 +31,7 @@ allow-direct-references = true
 [tool.hatch.build.targets.wheel]
 packages = ["src/projectk"]
 
-# The patch sets go into the wheel as they are in the repository.
+# The tree of patches goes into the wheel as it is in the repository.
 [tool.hatch.build.targets.wheel.force-include]
 "patch_set" = "projectk/patch_set"
 

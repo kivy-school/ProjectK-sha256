@@ -8,6 +8,7 @@ import threading
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass
+from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +16,7 @@ import tomli_w
 
 from . import kivy_releases, merge, patch_sets
 from .kivy_releases import ReleaseError
-from .patch_sets import PatchSet, PatchSetError
+from .patch_sets import PatchNode, PatchSetError
 from .paths import Project
 
 
@@ -36,10 +37,33 @@ PLATFORMS: tuple[Platform, ...] = (
     Platform('android', 'Android', ('darwin', 'linux'), 'the Android SDK'),
     Platform('linux', 'Linux', ('darwin', 'linux', 'win32'), 'Docker'),
     Platform('windows', 'Windows', ('win32',)),
+    Platform('pyodide', 'Pyodide', ('darwin', 'linux')),
 )
 
-# The Pythons a wheel can be asked for, as cibuildwheel names them.
-PYTHONS: tuple[str, ...] = ('cp310', 'cp311', 'cp312', 'cp313', 'cp314')
+
+def _platform_pythons() -> dict[str, tuple[str, ...]]:
+    # The Pythons cibuildwheel builds for each of its platforms, as it
+    # names them (cp313, cp314t, pp311): from its own table, so the list is
+    # the one of the cibuildwheel that is installed.
+    table = tomllib.loads(
+        (files('cibuildwheel') / 'resources' / 'build-platforms.toml')
+        .read_text())
+    pythons: dict[str, tuple[str, ...]] = {}
+    for platform, entry in table.items():
+        tags: list[str] = []
+        for configuration in entry['python_configurations']:
+            tag = configuration['identifier'].split('-')[0]
+            if tag not in tags:
+                tags.append(tag)
+        pythons[platform] = tuple(tags)
+    return pythons
+
+
+PLATFORM_PYTHONS: dict[str, tuple[str, ...]] = _platform_pythons()
+# Every Python a wheel can be asked for, on some platform.
+PYTHONS: tuple[str, ...] = tuple(dict.fromkeys(
+    tag for platform in PLATFORMS
+    for tag in PLATFORM_PYTHONS.get(platform.name, ())))
 HOST_PYTHON: str = 'cp{}{}'.format(*sys.version_info[:2])
 
 
@@ -63,8 +87,8 @@ class Cancelled(Exception):
 @dataclass(frozen=True)
 class BuildRequest:
     kivy: str
-    # The patch sets, in the order they are merged in.
-    sets: tuple[str, ...]
+    # The patches, or groups of them, by name.
+    patches: tuple[str, ...]
     platforms: tuple[str, ...]
     pythons: tuple[str, ...] = (HOST_PYTHON,)
 
@@ -85,6 +109,18 @@ class BuildRequest:
         for python in self.pythons:
             if python not in PYTHONS:
                 raise BuildError('there is no Python {}'.format(python))
+        for name in self.platforms:
+            if not self.pythons_for(name):
+                raise BuildError(
+                    '{} wheels are built for {}: none of them is '
+                    'chosen'.format(
+                        known[name].title,
+                        ', '.join(PLATFORM_PYTHONS.get(name, ()))))
+
+    def pythons_for(self, platform: str) -> list[str]:
+        # Those of the chosen Pythons cibuildwheel builds for the platform.
+        offered = PLATFORM_PYTHONS.get(platform, ())
+        return [python for python in self.pythons if python in offered]
 
 
 class Runner:
@@ -147,13 +183,13 @@ def _end_group(process: subprocess.Popen[str]) -> None:
 
 
 def prepare(
-        request: BuildRequest, project: Project, available: list[PatchSet],
+        request: BuildRequest, project: Project, tree: list[PatchNode],
         runner: Runner,
 ) -> tuple[Path, Path, merge.Merged]:
-    # The source of the release with the patch sets applied, and the
+    # The source of the release with the patches applied, and the
     # configuration cibuildwheel builds it with.
     log = runner.log
-    chosen = patch_sets.select(available, list(request.sets), request.kivy)
+    chosen = patch_sets.select(tree, list(request.patches), request.kivy)
     project.prepare()
 
     log('== Kivy {}'.format(request.kivy))
@@ -164,10 +200,10 @@ def prepare(
     runner.check()
 
     log('== merging {}'.format(
-        ', '.join(patch_set.name for patch_set in chosen) or 'no patch set'))
+        ', '.join(patch.name for patch in chosen) or 'no patch'))
     merged = merge.merge(chosen, request.kivy, project.work / 'patch')
     for file in merged.files:
-        log('{}  ({})'.format(file.path, ' + '.join(file.sets)))
+        log('{}  ({})'.format(file.path, ' + '.join(file.patches)))
     if merged.files:
         log('== patching')
         runner.run([
@@ -176,33 +212,28 @@ def prepare(
 
     config = project.work / 'cibuildwheel.toml'
     config.write_text(tomli_w.dumps(
-        {'tool': {'cibuildwheel': _configuration(request, source, merged)}}))
+        {'tool': {'cibuildwheel': _configuration(source, merged)}}))
     return source, config, merged
 
 
-def _configuration(
-        request: BuildRequest, source: Path, merged: merge.Merged,
-) -> dict[str, Any]:
+def _configuration(source: Path, merged: merge.Merged) -> dict[str, Any]:
     # What the release itself has in [tool.cibuildwheel], then what the
-    # patch sets add, then the Pythons asked for.
+    # patches add.
     own: dict[str, Any] = {}
     pyproject = source / 'pyproject.toml'
     if pyproject.is_file():
         with open(pyproject, 'rb') as fd:
             own = tomllib.load(fd).get('tool', {}).get('cibuildwheel', {})
-    configuration = merge.merge_config(own, merged.cibuildwheel)
-    configuration['build'] = ' '.join(
-        '{}-*'.format(python) for python in request.pythons)
-    return configuration
+    return merge.merge_config(own, merged.cibuildwheel)
 
 
 def build(
-        request: BuildRequest, project: Project, available: list[PatchSet],
+        request: BuildRequest, project: Project, tree: list[PatchNode],
         runner: Runner,
 ) -> list[Path]:
     # The wheels of the build, in the wheelhouse of the project.
     request.check()
-    source, config, _ = prepare(request, project, available, runner)
+    source, config, _ = prepare(request, project, tree, runner)
     env = dict(os.environ)
     # Kivy's setup.py imports Kivy, which writes a log of the whole build
     # into the user's own Kivy folder and drops the oldest logs there.
@@ -211,6 +242,9 @@ def build(
     before = _wheels(project.wheelhouse)
     for platform in request.platforms:
         runner.log('== cibuildwheel --platform {}'.format(platform))
+        # The Pythons asked for, of those this platform is built for.
+        env['CIBW_BUILD'] = ' '.join(
+            '{}-*'.format(python) for python in request.pythons_for(platform))
         runner.run([
             sys.executable, '-m', 'cibuildwheel', str(source),
             '--platform', platform,
@@ -234,7 +268,7 @@ class BuildJob:
 
     def __init__(
             self, number: int, request: BuildRequest, project: Project,
-            available: list[PatchSet],
+            tree: list[PatchNode],
     ) -> None:
         self.number: int = number
         self.request: BuildRequest = request
@@ -246,16 +280,16 @@ class BuildJob:
         self._lock: threading.Lock = threading.Lock()
         self._runner: Runner = Runner(self._log)
         self._thread: threading.Thread = threading.Thread(
-            target=self._run, args=(project, available), daemon=True)
+            target=self._run, args=(project, tree), daemon=True)
         self._thread.start()
 
     def _log(self, line: str) -> None:
         with self._lock:
             self._lines.append(line)
 
-    def _run(self, project: Project, available: list[PatchSet]) -> None:
+    def _run(self, project: Project, tree: list[PatchNode]) -> None:
         try:
-            built = build(self.request, project, available, self._runner)
+            built = build(self.request, project, tree, self._runner)
         except Cancelled:
             self._finish('cancelled', 'cancelled')
         except (BuildError, PatchSetError, ReleaseError, OSError) as error:

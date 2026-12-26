@@ -15,9 +15,6 @@ from packaging.version import InvalidVersion, Version
 PYPI_PROJECT: str = 'https://pypi.org/pypi/kivy/json'
 PYPI_RELEASE: str = 'https://pypi.org/pypi/kivy/{}/json'
 
-# The oldest release that is offered: what is before it is too old to patch.
-OLDEST: Version = Version('2.3.1')
-
 
 class ReleaseError(Exception):
     pass
@@ -48,8 +45,6 @@ def versions(cache: Path) -> list[str]:
             continue
         # A release, not what led up to one.
         if version.is_prerelease or version.is_devrelease:
-            continue
-        if version < OLDEST:
             continue
         if any(entry['packagetype'] == 'sdist' and not entry.get('yanked')
                for entry in files):
