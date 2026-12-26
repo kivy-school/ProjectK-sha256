@@ -81,10 +81,10 @@ def test_state_says_what_can_be_picked(
     assert state['hostPlatform'] in [
         entry['name'] for entry in state['platforms'] if entry['available']]
     assert state['hostPython'] in state['pythons']
-    by_name = {entry['name']: entry for entry in state['platforms']}
-    assert 'cp313' in by_name['ios']['pythons']
-    assert 'cp310' not in by_name['ios']['pythons']
-    assert 'cp310' in by_name['macos']['pythons']
+    # 3.13 to 3.15, and nothing older, on every platform.
+    assert state['pythons'] == ['cp313', 'cp314', 'cp315']
+    for entry in state['platforms']:
+        assert entry['pythons'] == ['cp313', 'cp314', 'cp315'], entry['name']
     assert state['build'] is None
 
 
@@ -97,12 +97,16 @@ def test_preview_lists_the_merged_patch(page: Client) -> None:
         {'path': 'kivy/core/image/__init__.py',
          'patches': ['kivy-vulkan/image-save']}]
     assert preview['cibuildwheel']['environment']['USE_SDL2'] == '0'
+    assert {'key': 'environment.USE_SDL2', 'value': '0'} in preview['settings']
+    assert {'key': 'linux.environment.USE_WAYLAND', 'value': '0'} \
+        in preview['settings']
     # One patch of the group: only what it says.
     preview = post(page, '/api/preview', {
         'kivy': '2.3.1', 'patches': ['kivy-vulkan/image-save']}).json()
     assert [file['path'] for file in preview['files']] == [
         'kivy/core/image/__init__.py']
     assert preview['cibuildwheel'] == {}
+    assert preview['settings'] == []
 
 
 def test_what_cannot_be_built_is_said(page: Client) -> None:
@@ -115,10 +119,11 @@ def test_what_cannot_be_built_is_said(page: Client) -> None:
         'kivy': '2.3.2', 'patches': [], 'platforms': [],
         'pythons': ['cp313']})
     assert 'no platform' in response.json()['error']
+    # Nothing older than 3.13 is built.
     response = post(page, '/api/builds', {
-        'kivy': '2.3.2', 'patches': [], 'platforms': ['pyodide'],
-        'pythons': ['cp310']})
-    assert 'none of them is chosen' in response.json()['error']
+        'kivy': '2.3.2', 'patches': [], 'platforms': ['macos'],
+        'pythons': ['cp312']})
+    assert 'there is no Python cp312' in response.json()['error']
     assert page.get('/api/builds/1').status_code == 404
 
 

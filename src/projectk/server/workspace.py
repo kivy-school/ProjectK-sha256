@@ -12,6 +12,20 @@ from ..patch_sets import PatchNode
 from ..paths import Project, patch_sets_root
 
 
+def _flat(table: dict[str, Any], above: str = '') -> list[tuple[str, str]]:
+    # A table of TOML as `linux.environment.USE_X11`, `0` pairs.
+    pairs: list[tuple[str, str]] = []
+    for key, value in table.items():
+        name = '{}.{}'.format(above, key) if above else key
+        if isinstance(value, dict):
+            pairs.extend(_flat(value, name))
+        elif isinstance(value, list):
+            pairs.append((name, ', '.join(str(item) for item in value)))
+        else:
+            pairs.append((name, str(value)))
+    return pairs
+
+
 class Workspace:
     # What the routes work on: the project the server was started in, the
     # tree of patches, and the builds of this run.
@@ -90,6 +104,9 @@ class Workspace:
             'files': [{'path': file.path, 'patches': file.patches}
                       for file in merged.files],
             'cibuildwheel': merged.cibuildwheel,
+            # The same, a line for each value, for the page to show.
+            'settings': [{'key': key, 'value': value}
+                         for key, value in _flat(merged.cibuildwheel)],
         }
 
     def start(self, request: BuildRequest) -> BuildJob:

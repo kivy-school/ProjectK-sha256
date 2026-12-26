@@ -41,30 +41,30 @@ PLATFORMS: tuple[Platform, ...] = (
 )
 
 
+# The Pythons wheels are built for, as cibuildwheel names them: 3.13 to
+# 3.15. Nothing older is supported, whatever cibuildwheel could build.
+PYTHONS: tuple[str, ...] = ('cp313', 'cp314', 'cp315')
+
+
 def _platform_pythons() -> dict[str, tuple[str, ...]]:
-    # The Pythons cibuildwheel builds for each of its platforms, as it
-    # names them (cp313, cp314t, pp311): from its own table, so the list is
-    # the one of the cibuildwheel that is installed.
+    # Those of PYTHONS the cibuildwheel that is installed builds for each
+    # of its platforms, from its own table.
     table = tomllib.loads(
         (files('cibuildwheel') / 'resources' / 'build-platforms.toml')
         .read_text())
     pythons: dict[str, tuple[str, ...]] = {}
     for platform, entry in table.items():
-        tags: list[str] = []
-        for configuration in entry['python_configurations']:
-            tag = configuration['identifier'].split('-')[0]
-            if tag not in tags:
-                tags.append(tag)
-        pythons[platform] = tuple(tags)
+        built = {configuration['identifier'].split('-')[0]
+                 for configuration in entry['python_configurations']}
+        pythons[platform] = tuple(tag for tag in PYTHONS if tag in built)
     return pythons
 
 
 PLATFORM_PYTHONS: dict[str, tuple[str, ...]] = _platform_pythons()
-# Every Python a wheel can be asked for, on some platform.
-PYTHONS: tuple[str, ...] = tuple(dict.fromkeys(
-    tag for platform in PLATFORMS
-    for tag in PLATFORM_PYTHONS.get(platform.name, ())))
-HOST_PYTHON: str = 'cp{}{}'.format(*sys.version_info[:2])
+# The Python a build is for when none is named: the one this runs on.
+HOST_PYTHON: str = next(
+    (tag for tag in PYTHONS
+     if tag == 'cp{}{}'.format(*sys.version_info[:2])), PYTHONS[0])
 
 
 # The platform a build is for when none is named, by sys.platform.

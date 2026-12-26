@@ -144,6 +144,13 @@ def build(request: HttpRequest, number: int) -> HttpResponseBase:
         'build': job.number,
         'status': job.status,
         'error': job.error,
+        # What it was asked to build, for a page that did not ask for it.
+        'order': {
+            'kivy': job.request.kivy,
+            'patches': list(job.request.patches),
+            'platforms': list(job.request.platforms),
+            'pythons': list(job.request.pythons),
+        },
         'wheels': job.wheels,
         'lines': lines,
         # What to ask for next time: the lines after these.
