@@ -11,6 +11,7 @@ urlpatterns: list[URLPattern] = [
     path('apple-touch-icon.png', views.no_icon),
     path('apple-touch-icon-precomposed.png', views.no_icon),
     path('api/state', views.state),
+    path('api/settings', views.settings),
     path('api/preview', views.preview),
     path('api/builds', views.start),
     path('api/builds/<int:number>', views.build),

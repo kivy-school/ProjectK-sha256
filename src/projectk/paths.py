@@ -28,6 +28,10 @@ class Project:
         self.root: Path = root.resolve()
         self.wheelhouse: Path = self.root / 'wheelhouse'
         self.work: Path = self.root / '.projectk'
+        # What a patch builds once and every later build uses: `{cache}`
+        # in what a patch adds to the configuration of cibuildwheel.
+        self.cache: Path = self.work / 'cache'
+        self.settings: Path = self.work / 'settings.toml'
 
     def prepare(self) -> None:
         self.wheelhouse.mkdir(parents=True, exist_ok=True)

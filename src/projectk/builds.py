@@ -18,6 +18,7 @@ from . import kivy_source, merge, patch_sets
 from .kivy_source import Source, SourceError
 from .patch_sets import PatchNode, PatchSetError
 from .paths import Project
+from .settings import Settings, SettingsError
 
 
 @dataclass(frozen=True)
@@ -186,7 +187,7 @@ def _end_group(process: subprocess.Popen[str]) -> None:
 
 def prepare(
         request: BuildRequest, project: Project, tree: list[PatchNode],
-        runner: Runner,
+        runner: Runner, settings: Settings,
 ) -> tuple[Path, Path, merge.Merged]:
     # The source of Kivy with the patches applied, and the configuration
     # cibuildwheel builds it with.
@@ -216,30 +217,93 @@ def prepare(
             str(source), '--in-place'], dict(os.environ))
 
     config = project.work / 'cibuildwheel.toml'
-    config.write_text(tomli_w.dumps(
-        {'tool': {'cibuildwheel': _configuration(source, merged)}}))
+    config.write_text(tomli_w.dumps({'tool': {'cibuildwheel': configuration(
+        source, merged, project, settings)}}))
     return source, config, merged
 
 
-def _configuration(source: Path, merged: merge.Merged) -> dict[str, Any]:
+def _quoted(value: str) -> str:
+    # cibuildwheel reads a value of `environment` as bash reads what is
+    # between double quotes: this is taken as it is written.
+    for mark in ('\\', '"', '$', '`'):
+        value = value.replace(mark, '\\' + mark)
+    return value
+
+
+def expanded(value: Any, project: Project, quoted: bool = False) -> Any:
+    # What a patch adds to the configuration, with `{cache}` in it as the
+    # folder of the project that stays from build to build.
+    if isinstance(value, str):
+        cache = str(project.cache)
+        return value.replace('{cache}', _quoted(cache) if quoted else cache)
+    if isinstance(value, dict):
+        return {key: expanded(item, project, quoted or key == 'environment')
+                for key, item in value.items()}
+    if isinstance(value, list):
+        return [expanded(item, project, quoted) for item in value]
+    return value
+
+
+def configuration(
+        source: Path, merged: merge.Merged, project: Project,
+        settings: Settings,
+) -> dict[str, Any]:
     # What Kivy itself has in [tool.cibuildwheel], then what the patches
-    # add.
+    # add, then the settings.
     own: dict[str, Any] = {}
     pyproject = source / 'pyproject.toml'
     if pyproject.is_file():
         with open(pyproject, 'rb') as fd:
             own = tomllib.load(fd).get('tool', {}).get('cibuildwheel', {})
-    return merge.merge_config(own, merged.cibuildwheel)
+    config = merge.merge_config(own, expanded(merged.cibuildwheel, project))
+    # cibuildwheel takes the `environment` of a platform in place of the one
+    # for all of them. Here the one for all is what every platform starts
+    # from, so a patch says once what holds everywhere.
+    shared = config.get('environment', {})
+    for platform in PLATFORMS:
+        table = config.get(platform.name, {})
+        environment = merge.merge_config(
+            merge.merge_config(shared, table.get('environment', {})),
+            {name: _quoted(value) for name, value in
+             settings.environment(platform.name).items()})
+        if environment:
+            config[platform.name] = {**table, 'environment': environment}
+    return config
+
+
+def environment(settings: Settings) -> dict[str, str]:
+    # What cibuildwheel is started with. It looks for some of the settings
+    # there itself, like ANDROID_HOME, before any configuration is read.
+    env = dict(os.environ)
+    env.update(settings.environment())
+    # `python` in what a patch runs before the build is the Python this
+    # runs on, whatever else is on the PATH.
+    env['PATH'] = os.pathsep.join(
+        [str(Path(sys.executable).parent), env.get('PATH', '')])
+    return env
+
+
+def check(request: BuildRequest, settings: Settings) -> None:
+    request.check()
+    try:
+        settings.check()
+    except SettingsError as error:
+        raise BuildError(str(error)) from None
+    for platform in request.platforms:
+        problem = settings.problem(platform)
+        if problem:
+            raise BuildError(problem)
 
 
 def build(
         request: BuildRequest, project: Project, tree: list[PatchNode],
-        runner: Runner,
+        runner: Runner, settings: Settings,
 ) -> list[Path]:
     # The wheels of the build, in the wheelhouse of the project.
-    request.check()
-    source, config, _ = prepare(request, project, tree, runner)
-    env = dict(os.environ)
+    check(request, settings)
+    source, config, _ = prepare(request, project, tree, runner, settings)
+    project.cache.mkdir(parents=True, exist_ok=True)
+    env = environment(settings)
     # Kivy's setup.py imports Kivy, which writes a log of the whole build
     # into the user's own Kivy folder and drops the oldest logs there.
     env.setdefault('KIVY_HOME', str(project.work / 'home'))
@@ -273,10 +337,12 @@ class BuildJob:
 
     def __init__(
             self, number: int, request: BuildRequest, project: Project,
-            tree: list[PatchNode],
+            tree: list[PatchNode], settings: Settings,
     ) -> None:
         self.number: int = number
         self.request: BuildRequest = request
+        # As they were when it started.
+        self.settings: Settings = settings
         # running, done, failed or cancelled
         self.status: str = 'running'
         self.error: str = ''
@@ -294,7 +360,8 @@ class BuildJob:
 
     def _run(self, project: Project, tree: list[PatchNode]) -> None:
         try:
-            built = build(self.request, project, tree, self._runner)
+            built = build(
+                self.request, project, tree, self._runner, self.settings)
         except Cancelled:
             self._finish('cancelled', 'cancelled')
         except (BuildError, PatchSetError, SourceError, OSError) as error:

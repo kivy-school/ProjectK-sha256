@@ -251,3 +251,34 @@ def test_kivy_vulkan_is_for_2_3_1_and_what_comes_after() -> None:
     # The whole of it is one file of patches and a build without SDL.
     assert names(patch_sets.select(tree, ['kivy-vulkan'], '2.3.2')) == names(
         list(vulkan.leaves()))
+
+
+def test_mobile_support_builds_ios_and_android_with_cibuildwheel(
+        tmp_path: Path) -> None:
+    tree = patch_sets.discover(patch_sets_root())
+    mobile = {node.name: node for node in tree}['mobile-support']
+    assert names(list(mobile.leaves())) == ['mobile-support/wheels']
+    wheels = next(mobile.leaves())
+    for version in ('2.3.1', '2.3.2', '2.3.3', '2.4.0'):
+        assert wheels.is_for(version), version
+    # Kivy 3 is built with SDL3, and in another way.
+    for version in ('2.3.0', '3.0.0.dev0', '3.0.0'):
+        assert not wheels.is_for(version), version
+    merged = merge.merge([wheels], '2.3.2', tmp_path / 'patch')
+    assert [file.path for file in merged.files] == [
+        'setup.py', 'tools/build_mobile_dependencies.py',
+        'tools/repair_mobile_wheel.py']
+    for platform in ('ios', 'android'):
+        table = merged.cibuildwheel[platform]
+        # Every arch: the phone, and the simulator or the emulator.
+        assert table['archs'] == 'all'
+        assert 'build_mobile_dependencies.py" ' + platform \
+            in table['before-all']
+        assert 'repair_mobile_wheel.py' in table['repair-wheel-command']
+        assert table['environment']['KIVY_DEPS_ROOT'].startswith('{cache}/')
+    # With kivy-vulkan: both say something about the build, each its own.
+    both = merge.merge(patch_sets.select(
+        tree, ['kivy-vulkan', 'mobile-support'], '2.3.2'), '2.3.2',
+        tmp_path / 'both')
+    assert both.cibuildwheel['environment']['USE_SDL2'] == '0'
+    assert both.cibuildwheel['ios']['archs'] == 'all'

@@ -1,0 +1,162 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from cibuildwheel.environment import parse_environment
+
+from projectk import builds, merge, settings
+from projectk.paths import Project
+from projectk.settings import Settings, SettingsError
+
+
+@pytest.fixture(autouse=True)
+def nothing_found(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # No SDK of this machine, and nothing set where the tests run.
+    for option in settings.OPTIONS:
+        monkeypatch.delenv(option.name, raising=False)
+    monkeypatch.setattr(settings, '_sdk_folders', lambda: [])
+
+
+def test_nothing_is_set_at_first(tmp_path: Path) -> None:
+    loaded = settings.load(tmp_path / 'settings.toml')
+    assert loaded == Settings()
+    assert loaded.environment() == {}
+
+
+def test_what_is_set_is_kept_in_the_project(tmp_path: Path) -> None:
+    file = tmp_path / '.projectk' / 'settings.toml'
+    settings.save(settings.of({
+        'values': {'ANDROID_HOME': ' /sdk ', 'ANDROID_API_LEVEL': ''},
+        'variables': [{'name': 'USE_X', 'value': '1'},
+                      {'name': '', 'value': 'left out'}],
+    }), file)
+    loaded = settings.load(file)
+    # A value is trimmed; one that is empty is not set.
+    assert loaded.values == {'ANDROID_HOME': '/sdk'}
+    assert loaded.variables == [('USE_X', '1')]
+
+
+def test_an_option_goes_to_the_platforms_it_is_for() -> None:
+    chosen = settings.of({
+        'values': {'ANDROID_HOME': '/sdk',
+                   'IPHONEOS_DEPLOYMENT_TARGET': '15.0'},
+        'variables': [{'name': 'USE_X', 'value': '1'}]})
+    assert chosen.environment() == {
+        'ANDROID_HOME': '/sdk', 'IPHONEOS_DEPLOYMENT_TARGET': '15.0',
+        'USE_X': '1'}
+    assert chosen.environment('android') == {
+        'ANDROID_HOME': '/sdk', 'USE_X': '1'}
+    assert chosen.environment('ios') == {
+        'IPHONEOS_DEPLOYMENT_TARGET': '15.0', 'USE_X': '1'}
+    assert chosen.environment('linux') == {'USE_X': '1'}
+
+
+def test_what_is_found_is_taken_until_something_is_set(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sdk = tmp_path / 'android-sdk'
+    sdk.mkdir()
+    monkeypatch.setattr(settings, '_sdk_folders', lambda: [sdk])
+    assert Settings().environment('android') == {'ANDROID_HOME': str(sdk)}
+    assert Settings().problem('android') == ''
+    # What the environment this runs in says comes before what is found.
+    monkeypatch.setenv('ANDROID_HOME', '/from/the/shell')
+    assert Settings().value('ANDROID_HOME') == '/from/the/shell'
+    # And what is set here before both.
+    assert Settings({'ANDROID_HOME': '/set'}).value('ANDROID_HOME') == '/set'
+    state = Settings({'ANDROID_HOME': '/set'}).state()['options'][0]
+    assert (state['name'], state['value'], state['found']) == (
+        'ANDROID_HOME', '/set', '/from/the/shell')
+
+
+def test_android_needs_its_sdk(tmp_path: Path) -> None:
+    assert 'need the Android SDK' in Settings().problem('android')
+    assert 'no folder' in Settings(
+        {'ANDROID_HOME': str(tmp_path / 'gone')}).problem('android')
+    assert Settings({'ANDROID_HOME': str(tmp_path)}).problem('android') == ''
+    assert Settings().problem('ios') == ''
+    request = builds.BuildRequest(
+        builds.Source('version', '2.3.2'), (), ('android',), ('cp313',))
+    with pytest.raises(builds.BuildError, match='need the Android SDK'):
+        builds.check(request, Settings())
+
+
+def test_what_is_no_setting_is_refused() -> None:
+    for data, said in (
+            ({'values': {'NO_SUCH': '1'}}, 'there is no option NO_SUCH'),
+            ({'variables': [{'name': '1X', 'value': ''}]}, 'no name'),
+            ({'variables': [{'name': 'A B', 'value': ''}]}, 'no name'),
+            ({'variables': [{'name': 'ANDROID_HOME', 'value': '/x'}]},
+             'an option above'),
+            ({'variables': [{'name': 'X', 'value': '1'},
+                            {'name': 'X', 'value': '2'}]}, 'set twice'),
+            ({'variables': [{'name': 'X', 'value': 'a\nb'}]}, 'one line'),
+            ({'values': []}, '`values` and `variables`')):
+        with pytest.raises(SettingsError, match=said):
+            settings.of(data)
+
+
+def configured(
+        tmp_path: Path, added: dict[str, object], chosen: Settings,
+) -> dict[str, object]:
+    return builds.configuration(
+        tmp_path / 'no-source', merge.Merged(tmp_path, [], added),
+        Project(tmp_path), chosen)
+
+
+def test_the_cache_of_the_project_is_in_what_a_patch_adds(
+        tmp_path: Path) -> None:
+    cache = Project(tmp_path).cache
+    config = configured(tmp_path, {'ios': {
+        'before-all': 'python "{package}/tools/x.py" "{cache}/deps"',
+        'environment': {'KIVY_DEPS_ROOT': '{cache}/deps'}}}, Settings())
+    assert config['ios'] == {
+        # What cibuildwheel fills in itself is left to it.
+        'before-all': 'python "{{package}}/tools/x.py" "{}/deps"'.format(
+            cache),
+        'environment': {'KIVY_DEPS_ROOT': '{}/deps'.format(cache)}}
+
+
+def test_every_platform_starts_from_the_environment_for_all(
+        tmp_path: Path) -> None:
+    config = configured(tmp_path, {
+        'environment': {'USE_SDL2': '0', 'SHARED': 'all'},
+        'ios': {'archs': 'all', 'environment': {'SHARED': 'ios'}},
+    }, settings.of({
+        'values': {'ANDROID_HOME': '/sdk'},
+        'variables': [{'name': 'USE_X', 'value': '1'}]}))
+    assert config['environment'] == {'USE_SDL2': '0', 'SHARED': 'all'}
+    # cibuildwheel takes this one in place of the one for all.
+    assert config['ios'] == {'archs': 'all', 'environment': {
+        'USE_SDL2': '0', 'SHARED': 'ios', 'USE_X': '1'}}
+    assert config['android']['environment'] == {
+        'USE_SDL2': '0', 'SHARED': 'all', 'ANDROID_HOME': '/sdk',
+        'USE_X': '1'}
+    assert config['linux']['environment'] == {
+        'USE_SDL2': '0', 'SHARED': 'all', 'USE_X': '1'}
+
+
+def test_a_setting_is_taken_as_it_is_written(tmp_path: Path) -> None:
+    written = {'A': 'C:\\Android\\Sdk', 'B': 'a "q" b', 'C': 'cost $HOME `x`',
+               'D': '/Users/x y/sdk'}
+    config = configured(tmp_path, {}, settings.of({'variables': [
+        {'name': name, 'value': value} for name, value in written.items()]}))
+    # As cibuildwheel reads the table: `NAME="value"`, the way bash does.
+    read = parse_environment(' '.join(
+        '{}="{}"'.format(name, value)
+        for name, value in config['macos']['environment'].items()))
+    assert read.as_dictionary({'HOME': '/home'}) == {
+        'HOME': '/home', **written}
+
+
+def test_a_build_runs_with_the_settings_and_this_python(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+    import sys
+    monkeypatch.setenv('PATH', '/usr/bin')
+    env = builds.environment(settings.of({
+        'values': {'ANDROID_HOME': '/sdk'},
+        'variables': [{'name': 'USE_X', 'value': '1'}]}))
+    assert env['ANDROID_HOME'] == '/sdk' and env['USE_X'] == '1'
+    assert env['PATH'].split(os.pathsep) == [
+        str(Path(sys.executable).parent), '/usr/bin']

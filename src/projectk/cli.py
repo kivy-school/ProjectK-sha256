@@ -9,11 +9,12 @@ import webbrowser
 from collections.abc import Sequence
 from pathlib import Path
 
-from . import builds, kivy_source, patch_sets
+from . import builds, kivy_source, patch_sets, settings
 from .builds import BuildError, BuildRequest, Cancelled, Runner
 from .kivy_source import Source, SourceError
 from .patch_sets import PatchSetError
 from .paths import Project, patch_sets_root
+from .settings import SettingsError
 
 HOST: str = '127.0.0.1'
 PORT: int = 8000
@@ -93,14 +94,17 @@ def build(project: Project, args: argparse.Namespace) -> int:
     tree = patch_sets.discover(patch_sets_root())
     runner = Runner(say)
     try:
+        # What the GUI has set for the builds of this project.
+        chosen = settings.load(project.settings)
         if args.command == 'patch':
-            builds.prepare(request_of(args), project, tree, runner)
+            builds.prepare(request_of(args), project, tree, runner, chosen)
         else:
-            builds.build(request_of(args), project, tree, runner)
+            builds.build(request_of(args), project, tree, runner, chosen)
     except KeyboardInterrupt:
         runner.cancel()
         return 130
-    except (BuildError, PatchSetError, SourceError, Cancelled) as error:
+    except (BuildError, PatchSetError, SourceError, SettingsError,
+            Cancelled) as error:
         say('error: {}'.format(error))
         return 1
     return 0

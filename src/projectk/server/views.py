@@ -14,6 +14,7 @@ from ..builds import BuildError, BuildRequest
 from ..kivy_source import Source, SourceError
 from ..patch_sets import PatchSetError
 from ..paths import web_root
+from ..settings import SettingsError
 from .workspace import current
 
 # The page gets the token as a cookie only pages of this server send back:
@@ -80,7 +81,8 @@ def api(methods: tuple[str, ...]) -> Callable[[View], View]:
                     request.method, request.path), 405)
             try:
                 return view(request, *args, **kwargs)
-            except (BuildError, PatchSetError, SourceError) as error:
+            except (BuildError, PatchSetError, SourceError,
+                    SettingsError) as error:
                 return failure(str(error), 400)
         return checked
     return decorate
@@ -119,6 +121,12 @@ def source_of(data: dict[str, Any]) -> Source:
 @api(('GET',))
 def state(request: HttpRequest) -> HttpResponseBase:
     return JsonResponse(current().state())
+
+
+@api(('POST',))
+def settings(request: HttpRequest) -> HttpResponseBase:
+    # The state again, as it is with what was set.
+    return JsonResponse(current().set_settings(body(request)))
 
 
 @api(('POST',))

@@ -14,6 +14,7 @@ from django.conf import settings
 from django.test import Client
 
 from projectk import kivy_source
+from projectk import settings as projectk_settings
 from projectk.paths import Project
 from projectk.server import views, workspace
 
@@ -132,7 +133,7 @@ def test_preview_lists_the_merged_patch(page: Client) -> None:
     assert preview['version'] == '2.3.1'
     assert preview['offered'] == [
         'kivy-vulkan/external-providers', 'kivy-vulkan/image-save',
-        'kivy-vulkan/no-sdl']
+        'kivy-vulkan/no-sdl', 'mobile-support/wheels']
     assert preview['files'] == [
         {'path': 'kivy/core/__init__.py',
          'patches': ['kivy-vulkan/external-providers']},
@@ -212,6 +213,60 @@ def test_what_cannot_be_built_is_said(page: Client) -> None:
         'pythons': ['cp312']})
     assert 'there is no Python cp312' in response.json()['error']
     assert page.get('/api/builds/1').status_code == 404
+
+
+def test_settings_are_kept_and_go_into_the_builds(
+        page: Client, space: workspace.Workspace, tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv('ANDROID_HOME', raising=False)
+    monkeypatch.setattr(projectk_settings, '_sdk_folders', lambda: [])
+    state = page.get('/api/state').json()
+    options = {entry['name']: entry for entry in state['settings']['options']}
+    assert options['ANDROID_HOME']['title'] == 'Android SDK'
+    assert options['ANDROID_HOME']['value'] == ''
+    assert options['ANDROID_HOME']['platforms'] == ['android']
+    assert state['settings']['variables'] == []
+    problems = {entry['name']: entry['problem']
+                for entry in state['platforms']}
+    assert 'need the Android SDK' in problems['android']
+    assert problems['macos'] == ''
+
+    sdk = tmp_path / 'sdk'
+    sdk.mkdir()
+    state = post(page, '/api/settings', {
+        'values': {'ANDROID_HOME': str(sdk)},
+        'variables': [{'name': 'USE_X', 'value': '1'}]}).json()
+    options = {entry['name']: entry for entry in state['settings']['options']}
+    assert options['ANDROID_HOME']['value'] == str(sdk)
+    assert state['settings']['variables'] == [{'name': 'USE_X', 'value': '1'}]
+    assert {entry['name']: entry['problem']
+            for entry in state['platforms']}['android'] == ''
+    # Kept in the project: the next run has them.
+    again = workspace.Workspace(Project(tmp_path))
+    assert again.settings.environment('android') == {
+        'ANDROID_HOME': str(sdk), 'USE_X': '1'}
+
+    response = post(page, '/api/settings', {
+        'variables': [{'name': 'not a name', 'value': '1'}]})
+    assert response.status_code == 400
+    assert 'no name for a variable' in response.json()['error']
+    # What was refused changed nothing.
+    assert space.settings.variables == [('USE_X', '1')]
+
+
+def test_the_patches_of_mobile_support_say_where_sdl2_is_built(
+        page: Client, tmp_path: Path) -> None:
+    preview = post(page, '/api/preview', {
+        'source': version('2.3.2'), 'patches': ['mobile-support']}).json()
+    assert [file['path'] for file in preview['files']] == [
+        'setup.py', 'tools/build_mobile_dependencies.py',
+        'tools/repair_mobile_wheel.py']
+    cache = Project(tmp_path).cache
+    assert preview['cibuildwheel']['ios']['environment'][
+        'KIVY_DEPS_ROOT'] == '{}/ios-kivy-dependencies'.format(cache)
+    assert {'key': 'android.environment.KIVY_DEPS_ROOT',
+            'value': '{}/android-kivy-dependencies'.format(cache)} \
+        in preview['settings']
 
 
 def test_the_page_is_said_to_be_missing_when_it_is_not_built(

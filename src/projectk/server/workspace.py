@@ -5,11 +5,12 @@ import sys
 import threading
 from typing import Any
 
-from .. import builds, kivy_source, merge, patch_sets
+from .. import builds, kivy_source, merge, patch_sets, settings
 from ..builds import BuildError, BuildJob, BuildRequest
 from ..kivy_source import Source, SourceError
 from ..patch_sets import PatchNode
 from ..paths import Project, patch_sets_root
+from ..settings import Settings, SettingsError
 
 
 def _flat(table: dict[str, Any], above: str = '') -> list[tuple[str, str]]:
@@ -38,6 +39,14 @@ class Workspace:
         self._jobs: list[BuildJob] = []
         self._versions: list[str] | None = None
         self._lock: threading.Lock = threading.Lock()
+        # What is set for the builds; a file that cannot be read is said
+        # on the page, and nothing is set until it is saved again.
+        self.settings: Settings = Settings()
+        self.settings_error: str = ''
+        try:
+            self.settings = settings.load(project.settings)
+        except SettingsError as error:
+            self.settings_error = str(error)
 
     def versions(self) -> list[str]:
         with self._lock:
@@ -58,7 +67,7 @@ class Workspace:
         return {
             'project': str(self.project.root),
             'wheelhouse': str(self.project.wheelhouse),
-            'error': error,
+            'error': error or self.settings_error,
             # The releases of Kivy this works with, the newest first, and
             # the oldest it takes.
             'versions': versions,
@@ -70,6 +79,8 @@ class Workspace:
                 'title': platform.title,
                 'available': sys.platform in platform.hosts,
                 'needs': platform.needs,
+                # Why a build for it cannot start as things are set.
+                'problem': self.settings.problem(platform.name),
                 # The Pythons cibuildwheel builds for it.
                 'pythons': list(builds.PLATFORM_PYTHONS.get(platform.name, ())),
             } for platform in builds.PLATFORMS],
@@ -78,7 +89,18 @@ class Workspace:
             'hostPython': builds.HOST_PYTHON,
             'wheels': self.wheels(),
             'build': job.number if job is not None else None,
+            'settings': self.settings.state(),
         }
+
+    def set_settings(self, data: dict[str, Any]) -> dict[str, Any]:
+        # Checked, kept in the project, and in every build from now on.
+        changed = settings.of(data)
+        self.project.prepare()
+        settings.save(changed, self.project.settings)
+        with self._lock:
+            self.settings = changed
+            self.settings_error = ''
+        return self.state()
 
     def _node(self, node: PatchNode) -> dict[str, Any]:
         return {
@@ -109,19 +131,20 @@ class Workspace:
                    if patch.is_for(version)]
         chosen = patch_sets.fitting(self.tree, names, version)
         merged = merge.merge(chosen, version, self.project.work / 'preview')
+        added = builds.expanded(merged.cibuildwheel, self.project)
         return {
             'version': version,
             'offered': offered,
             'files': [{'path': file.path, 'patches': file.patches}
                       for file in merged.files],
-            'cibuildwheel': merged.cibuildwheel,
+            'cibuildwheel': added,
             # The same, a line for each value, for the page to show.
             'settings': [{'key': key, 'value': value}
-                         for key, value in _flat(merged.cibuildwheel)],
+                         for key, value in _flat(added)],
         }
 
     def start(self, request: BuildRequest) -> BuildJob:
-        request.check()
+        builds.check(request, self.settings)
         # Refused now, not minutes into the build.
         patch_sets.select(
             self.tree, list(request.patches), self.version_of(request.source))
@@ -130,7 +153,8 @@ class Workspace:
             if self._jobs and self._jobs[-1].status == 'running':
                 raise BuildError('a build is running already')
             job = BuildJob(
-                len(self._jobs) + 1, request, self.project, self.tree)
+                len(self._jobs) + 1, request, self.project, self.tree,
+                self.settings)
             self._jobs.append(job)
             return job
 
