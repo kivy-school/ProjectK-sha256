@@ -60,3 +60,17 @@ fastlane/report.xml
 fastlane/Preview.html
 fastlane/screenshots/**/*.png
 fastlane/test_output
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+dist/
+*.egg-info/
+
+# Made by the build: the page of the GUI (tools/build_gui.py)
+/build/
+
+# A project ProjectK was run in
+.projectk/
+/wheelhouse/

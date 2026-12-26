@@ -1,0 +1,149 @@
+from __future__ import annotations
+
+import argparse
+import logging
+import secrets
+import sys
+import threading
+import webbrowser
+from collections.abc import Sequence
+from pathlib import Path
+
+from . import builds, patch_sets
+from .builds import BuildError, BuildRequest, Cancelled, Runner
+from .kivy_releases import ReleaseError
+from .patch_sets import PatchSetError
+from .paths import Project, patch_sets_root
+
+HOST: str = '127.0.0.1'
+PORT: int = 8000
+
+
+def say(line: str) -> None:
+    print(line, flush=True)
+
+
+def serve(project: Project, port: int, browser: bool) -> int:
+    import django
+    from django.conf import settings
+    from django.core.servers.basehttp import (
+        ThreadedWSGIServer, WSGIRequestHandler)
+    from django.core.wsgi import get_wsgi_application
+
+    from .server.workspace import Workspace, use
+
+    settings.configure(
+        DEBUG=False,
+        SECRET_KEY=secrets.token_urlsafe(32),
+        # Only this machine, and by no other name: a page of another site
+        # cannot reach the routes through a name of its own.
+        ALLOWED_HOSTS=[HOST, 'localhost'],
+        ROOT_URLCONF='projectk.server.urls',
+        MIDDLEWARE=['projectk.server.views.known_host'],
+        INSTALLED_APPS=[],
+        LOGGING_CONFIG=None,
+    )
+    django.setup()
+    # A line for every request would bury what the builds print.
+    logging.getLogger('django.server').setLevel(logging.WARNING)
+    use(Workspace(project))
+
+    try:
+        server = ThreadedWSGIServer((HOST, port), WSGIRequestHandler)
+    except OSError:
+        # The port is taken: any free one.
+        server = ThreadedWSGIServer((HOST, 0), WSGIRequestHandler)
+    server.set_app(get_wsgi_application())
+    url = 'http://{}:{}/'.format(HOST, server.server_address[1])
+    say('ProjectK for {}'.format(project.root))
+    say('wheels go to {}'.format(project.wheelhouse))
+    say('serving {}  (Ctrl-C to stop)'.format(url))
+    if browser:
+        threading.Timer(0.3, webbrowser.open, (url,)).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
+def request_of(args: argparse.Namespace) -> BuildRequest:
+    return BuildRequest(
+        kivy=args.kivy,
+        sets=tuple(args.set),
+        platforms=tuple(args.platform) or (builds.host_platform(),),
+        pythons=tuple(args.python) or (builds.HOST_PYTHON,))
+
+
+def build(project: Project, args: argparse.Namespace) -> int:
+    available = patch_sets.discover(patch_sets_root())
+    runner = Runner(say)
+    try:
+        if args.command == 'patch':
+            builds.prepare(request_of(args), project, available, runner)
+        else:
+            builds.build(request_of(args), project, available, runner)
+    except KeyboardInterrupt:
+        runner.cancel()
+        return 130
+    except (BuildError, PatchSetError, ReleaseError, Cancelled) as error:
+        say('error: {}'.format(error))
+        return 1
+    return 0
+
+
+def sets() -> int:
+    for patch_set in patch_sets.discover(patch_sets_root()):
+        say('{:16} Kivy {:12} {}'.format(
+            patch_set.name, patch_set.kivy, patch_set.title))
+    return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog='projectk',
+        description='Builds Kivy wheels from a release and the patch sets '
+                    'picked for it, into ./wheelhouse. Without a command, '
+                    'serves the GUI and opens it in the browser.')
+    parser.add_argument(
+        '--project', type=Path, default=Path.cwd(),
+        help='the project folder (default: where it is started)')
+    parser.add_argument(
+        '--port', type=int, default=PORT,
+        help='the port of the GUI (default: {})'.format(PORT))
+    parser.add_argument(
+        '--no-browser', action='store_true',
+        help='serve the GUI without opening it')
+    commands = parser.add_subparsers(dest='command')
+    commands.add_parser('sets', help='list the patch sets')
+    for name, text in (
+            ('build', 'patch a release and build its wheels'),
+            ('patch', 'patch a release and stop there')):
+        command = commands.add_parser(name, help=text)
+        command.add_argument('kivy', help='the release of Kivy, like 2.3.2')
+        command.add_argument(
+            '--set', action='append', default=[], metavar='NAME',
+            help='a patch set; several are merged in this order')
+        command.add_argument(
+            '--platform', action='append', default=[], metavar='NAME',
+            choices=[platform.name for platform in builds.PLATFORMS],
+            help='a platform of cibuildwheel (default: this machine)')
+        command.add_argument(
+            '--python', action='append', default=[], metavar='TAG',
+            choices=list(builds.PYTHONS),
+            help='a Python, like cp313 (default: {})'.format(
+                builds.HOST_PYTHON))
+    args = parser.parse_args(argv)
+
+    project = Project(args.project)
+    if args.command == 'sets':
+        return sets()
+    if args.command in ('build', 'patch'):
+        return build(project, args)
+    return serve(project, args.port, not args.no_browser)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

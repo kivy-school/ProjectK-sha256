@@ -1,0 +1,37 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+PACKAGE: Path = Path(__file__).resolve().parent
+# The repository, when the package runs from a checkout of it.
+CHECKOUT: Path = PACKAGE.parents[1]
+
+
+def _bundled(name: str, checkout: Path) -> Path:
+    # In a wheel it is in the package; in a checkout it is where it is made.
+    inside = PACKAGE / name
+    return inside if inside.is_dir() else checkout
+
+
+def patch_sets_root() -> Path:
+    return _bundled('patch_set', CHECKOUT / 'patch_set')
+
+
+def web_root() -> Path:
+    return _bundled('web', CHECKOUT / 'build' / 'web')
+
+
+class Project:
+    # The folder `uv run projectk` was started in: a ksproject project.
+
+    def __init__(self, root: Path) -> None:
+        self.root: Path = root.resolve()
+        self.wheelhouse: Path = self.root / 'wheelhouse'
+        self.work: Path = self.root / '.projectk'
+
+    def prepare(self) -> None:
+        self.wheelhouse.mkdir(parents=True, exist_ok=True)
+        self.work.mkdir(parents=True, exist_ok=True)
+        ignore = self.work / '.gitignore'
+        if not ignore.exists():
+            ignore.write_text('*\n')
