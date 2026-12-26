@@ -117,6 +117,50 @@ def test_a_wheel_that_cannot_be_repaired_is_said(tmp_path: Path) -> None:
             repair.repair(wheel(tmp_path, tag), tmp_path / 'out', dist)
 
 
+def test_a_wheel_without_sdl2_is_kept_as_it_is(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str]) -> None:
+    repair = tool('repair_mobile_wheel', tmp_path)
+    built = wheel(tmp_path, 'ios_13_0_arm64_iphoneos')
+    monkeypatch.delenv('KIVY_DEPS_ROOT', raising=False)
+    monkeypatch.setattr(sys, 'argv', ['repair', str(built), str(
+        tmp_path / 'out')])
+    # SDL2 is what the wheel is used with: without it, that is an error.
+    monkeypatch.delenv('USE_SDL2', raising=False)
+    assert repair.main() == 1
+    assert 'KIVY_DEPS_ROOT is not set' in capsys.readouterr().err
+    assert not (tmp_path / 'out').exists()
+    # Built without SDL2, there is nothing to put into it.
+    monkeypatch.setenv('USE_SDL2', '0')
+    assert repair.main() == 0
+    assert 'nothing added' in capsys.readouterr().out
+    assert (tmp_path / 'out' / built.name).read_bytes() == built.read_bytes()
+
+
+def test_nothing_is_built_for_a_kivy_without_sdl2(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str]) -> None:
+    build = tool('build_mobile_dependencies', tmp_path)
+    asked: list[Path] = []
+    monkeypatch.setitem(build.PLATFORMS, 'ios', ('ios-deps', asked.append))
+    root = tmp_path / 'deps'
+    monkeypatch.setenv('KIVY_DEPS_ROOT', str(root))
+    monkeypatch.setattr(sys, 'argv', ['build', 'ios'])
+    # As setup.py reads it: 0 is without, anything else or nothing is with.
+    for value, built in (('0', False), ('1', True), ('', True)):
+        asked.clear()
+        monkeypatch.setenv('USE_SDL2', value)
+        assert build.main() == 0
+        assert asked == ([root] if built else []), value
+        assert ('nothing to build' in capsys.readouterr().out) != built
+    # Not even what was built before is taken away.
+    write(root / 'dist' / 'kept')
+    monkeypatch.setenv('USE_SDL2', '0')
+    monkeypatch.setenv('FORCE_REBUILD', '1')
+    assert build.main() == 0
+    assert (root / 'dist' / 'kept').is_file()
+
+
 def test_the_ndk_is_the_one_named_or_the_newest_of_the_sdk(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     build = tool('build_mobile_dependencies', tmp_path)

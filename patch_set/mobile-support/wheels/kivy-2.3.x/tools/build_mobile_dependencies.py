@@ -8,7 +8,8 @@
 #            dist/java                            SDLActivity and what it needs
 #
 # What is there already is not built again. FORCE_REBUILD=1 starts from
-# nothing.
+# nothing. With USE_SDL2=0, which tells setup.py to build Kivy without SDL2,
+# there is nothing to build.
 from __future__ import annotations
 
 from py_patcher import *  # type: ignore
@@ -118,6 +119,14 @@ class Failed(Exception):
 
 def say(text: str) -> None:
     print(text, flush=True)
+
+
+def without_sdl2() -> bool:
+    # USE_SDL2=0, as setup.py reads it.
+    try:
+        return not int(os.environ.get('USE_SDL2') or '1')
+    except ValueError:
+        return False
 
 
 def run(command: list[str], cwd: Path | None = None) -> None:
@@ -371,6 +380,9 @@ def main() -> int:
         description='Build SDL2 and its libraries for iOS or Android.')
     parser.add_argument('platform', choices=sorted(PLATFORMS))
     options = parser.parse_args()
+    if without_sdl2():
+        say('USE_SDL2=0: Kivy is built without SDL2, nothing to build')
+        return 0
     folder, build = PLATFORMS[options.platform]
     root = Path(os.environ.get('KIVY_DEPS_ROOT') or folder).resolve()
     if os.environ.get('FORCE_REBUILD', '0') not in ('', '0') and root.exists():

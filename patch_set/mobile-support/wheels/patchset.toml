@@ -1,5 +1,5 @@
 title = "iOS and Android wheels"
-description = "cibuildwheel builds Kivy for iOS and Android: Cython runs for them as for every other platform, and SDL2 is built from its source and goes into the wheel."
+description = "cibuildwheel builds Kivy for iOS and Android: Cython runs for them as for every other platform, and SDL2 is built from its source and goes into the wheel, unless Kivy is built without SDL."
 
 # 2.3.1 and what comes after it. Kivy 3 is built with SDL3.
 [[patches]]

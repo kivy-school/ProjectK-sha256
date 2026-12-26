@@ -7,7 +7,8 @@
 #            .include/                        the headers of SDL2
 #
 # The project that makes the app takes them from there. The wheel is written
-# again into DEST_DIR, with what was added in its RECORD.
+# again into DEST_DIR, with what was added in its RECORD. A wheel that was
+# built with USE_SDL2=0 uses none of it, and goes there as it is.
 from __future__ import annotations
 
 from py_patcher import *  # type: ignore
@@ -18,6 +19,7 @@ import argparse
 import base64
 import hashlib
 import os
+import shutil
 import sys
 import zipfile
 from pathlib import Path
@@ -28,6 +30,14 @@ ANDROID_ABIS: dict[str, str] = {'arm64_v8a': 'arm64-v8a', 'x86_64': 'x86_64'}
 
 class Failed(Exception):
     pass
+
+
+def without_sdl2() -> bool:
+    # USE_SDL2=0, as setup.py reads it.
+    try:
+        return not int(os.environ.get('USE_SDL2') or '1')
+    except ValueError:
+        return False
 
 
 def files_in(folder: Path, under: str) -> list[tuple[Path, str]]:
@@ -106,6 +116,15 @@ def repair(wheel: Path, target: Path, dist: Path) -> Path:
     return repaired
 
 
+def keep(wheel: Path, target: Path) -> Path:
+    # The wheel as it is: nothing it is used with has to be in it.
+    target.mkdir(parents=True, exist_ok=True)
+    kept = target / wheel.name
+    shutil.copyfile(wheel, kept)
+    print('{}: built without SDL2, nothing added'.format(kept.name))
+    return kept
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description='Add SDL2 to a Kivy wheel for iOS or Android.')
@@ -114,9 +133,12 @@ def main() -> int:
     options = parser.parse_args()
     root = os.environ.get('KIVY_DEPS_ROOT')
     try:
-        if not root:
+        if without_sdl2():
+            keep(options.wheel, options.dest_dir)
+        elif not root:
             raise Failed('KIVY_DEPS_ROOT is not set')
-        repair(options.wheel, options.dest_dir, Path(root) / 'dist')
+        else:
+            repair(options.wheel, options.dest_dir, Path(root) / 'dist')
     except (Failed, OSError, zipfile.BadZipFile) as error:
         print('error: {}'.format(error), file=sys.stderr)
         return 1

@@ -3,8 +3,8 @@
 # Kivy 2.3.x builds for iOS only inside of kivy-ios and for Android only
 # inside of python-for-android, both from C files that were made on another
 # machine. With this it builds like any other platform: Cython runs, and SDL2
-# is taken from KIVY_DEPS_ROOT, where tools/build_ios_dependencies.py and
-# tools/build_android_dependencies.py put it.
+# is taken from KIVY_DEPS_ROOT, where tools/build_mobile_dependencies.py puts
+# it. USE_SDL2=0 builds without SDL2 there too, as it does everywhere else.
 #
 # setup.py has a merge() of its own, so the names of py_patcher are in `p`.
 import py_patcher as p  # type: ignore
@@ -62,9 +62,16 @@ if platform in ('ios', 'android'):
     can_use_cython = False
 ''')
 
-# Android has the window of SDL2, as iOS has.
-p.insert_after(
-    "c_options['use_android'] = True", "c_options['use_sdl2'] = True")
+# The window of iOS and of Android is the one of SDL2, unless the build was
+# told USE_SDL2=0: until now iOS had it whatever was said.
+if platform == 'ios':
+    ...
+    p.replace(
+        "c_options['use_sdl2'] = True",
+        "c_options['use_sdl2'] = c_options['use_sdl2'] is not False")
+elif platform == 'android':
+    c_options['use_android'] = True
+    c_options['use_sdl2'] = c_options['use_sdl2'] is not False
 
 p.replace(
     'if not sdl2_valid and platform != "ios":',

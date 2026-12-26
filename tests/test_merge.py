@@ -282,3 +282,7 @@ def test_mobile_support_builds_ios_and_android_with_cibuildwheel(
         tmp_path / 'both')
     assert both.cibuildwheel['environment']['USE_SDL2'] == '0'
     assert both.cibuildwheel['ios']['archs'] == 'all'
+    # Which is for iOS and Android as well: the tools of the patch build
+    # and add nothing then.
+    for platform in ('ios', 'android'):
+        assert 'USE_SDL2' not in both.cibuildwheel[platform]['environment']
