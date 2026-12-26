@@ -134,26 +134,37 @@ def discover(root: Path) -> list[PatchNode]:
         if (folder / MANIFEST).is_file()]
 
 
+def _named(tree: list[PatchNode], name: str) -> PatchNode:
+    def find(nodes: tuple[PatchNode, ...] | list[PatchNode]) -> PatchNode | None:
+        for node in nodes:
+            if node.name == name:
+                return node
+            # A name is the folders down to it: one branch can have it.
+            if name.startswith(node.name + '/'):
+                return find(node.children)
+        return None
+
+    node = find(tree)
+    if node is None:
+        raise PatchSetError('there is no patch {}'.format(name))
+    return node
+
+
+def _in_order(tree: list[PatchNode], wanted: set[str]) -> list[PatchNode]:
+    # In the order of the tree, which is the order they are merged in.
+    return [leaf for top in tree for leaf in top.leaves()
+            if leaf.name in wanted]
+
+
 def select(
         tree: list[PatchNode], names: list[str], version: str,
 ) -> list[PatchNode]:
-    # The patches that are named, in the order of the tree, which is the
-    # order they are merged in. The name of a group stands for the patches
-    # under it that are for this release.
-    nodes: dict[str, PatchNode] = {}
-
-    def walk(node: PatchNode) -> None:
-        nodes[node.name] = node
-        for child in node.children:
-            walk(child)
-
-    for top in tree:
-        walk(top)
+    # The patches that are named, in the order they are merged in. The name
+    # of a group stands for the patches under it that are for this Kivy. A
+    # patch named itself has to be for it.
     wanted: set[str] = set()
     for name in names:
-        node = nodes.get(name)
-        if node is None:
-            raise PatchSetError('there is no patch {}'.format(name))
+        node = _named(tree, name)
         fitting = [leaf.name for leaf in node.leaves()
                    if leaf.is_for(version)]
         if not fitting:
@@ -163,5 +174,15 @@ def select(
                     '' if node.is_group else
                     ' (it is for {})'.format(node.kivy)))
         wanted.update(fitting)
-    return [leaf for top in tree for leaf in top.leaves()
-            if leaf.name in wanted]
+    return _in_order(tree, wanted)
+
+
+def fitting(
+        tree: list[PatchNode], names: list[str], version: str,
+) -> list[PatchNode]:
+    # As select(), but what is not for this Kivy is left out and not
+    # refused: for showing what a pick comes to while the Kivy is changed.
+    wanted: set[str] = {
+        leaf.name for name in names for leaf in _named(tree, name).leaves()
+        if leaf.is_for(version)}
+    return _in_order(tree, wanted)

@@ -14,8 +14,8 @@ from typing import Any
 
 import tomli_w
 
-from . import kivy_releases, merge, patch_sets
-from .kivy_releases import ReleaseError
+from . import kivy_source, merge, patch_sets
+from .kivy_source import Source, SourceError
 from .patch_sets import PatchNode, PatchSetError
 from .paths import Project
 
@@ -86,13 +86,15 @@ class Cancelled(Exception):
 
 @dataclass(frozen=True)
 class BuildRequest:
-    kivy: str
+    # The Kivy that is built: a release, a branch or a commit.
+    source: Source
     # The patches, or groups of them, by name.
     patches: tuple[str, ...]
     platforms: tuple[str, ...]
     pythons: tuple[str, ...] = (HOST_PYTHON,)
 
     def check(self) -> None:
+        self.source.check()
         known = {platform.name: platform for platform in PLATFORMS}
         if not self.platforms:
             raise BuildError('no platform to build for')
@@ -186,22 +188,25 @@ def prepare(
         request: BuildRequest, project: Project, tree: list[PatchNode],
         runner: Runner,
 ) -> tuple[Path, Path, merge.Merged]:
-    # The source of the release with the patches applied, and the
-    # configuration cibuildwheel builds it with.
+    # The source of Kivy with the patches applied, and the configuration
+    # cibuildwheel builds it with.
     log = runner.log
-    chosen = patch_sets.select(tree, list(request.patches), request.kivy)
+    request.source.check()
     project.prepare()
 
-    log('== Kivy {}'.format(request.kivy))
-    archive = kivy_releases.fetch(
-        request.kivy, project.work / 'download', log)
-    source = kivy_releases.unpack(archive, project.work / 'source')
-    log('source in {}'.format(source))
+    log('== {}'.format(request.source.label))
+    archive = kivy_source.fetch(
+        request.source, project.work / 'download', log)
+    source = kivy_source.unpack(archive, project.work / 'source')
+    # Which Kivy it is the source says itself: the patches go by that.
+    version = kivy_source.version_in(source)
+    log('Kivy {} in {}'.format(version, source))
     runner.check()
 
+    chosen = patch_sets.select(tree, list(request.patches), version)
     log('== merging {}'.format(
         ', '.join(patch.name for patch in chosen) or 'no patch'))
-    merged = merge.merge(chosen, request.kivy, project.work / 'patch')
+    merged = merge.merge(chosen, version, project.work / 'patch')
     for file in merged.files:
         log('{}  ({})'.format(file.path, ' + '.join(file.patches)))
     if merged.files:
@@ -217,8 +222,8 @@ def prepare(
 
 
 def _configuration(source: Path, merged: merge.Merged) -> dict[str, Any]:
-    # What the release itself has in [tool.cibuildwheel], then what the
-    # patches add.
+    # What Kivy itself has in [tool.cibuildwheel], then what the patches
+    # add.
     own: dict[str, Any] = {}
     pyproject = source / 'pyproject.toml'
     if pyproject.is_file():
@@ -292,7 +297,7 @@ class BuildJob:
             built = build(self.request, project, tree, self._runner)
         except Cancelled:
             self._finish('cancelled', 'cancelled')
-        except (BuildError, PatchSetError, ReleaseError, OSError) as error:
+        except (BuildError, PatchSetError, SourceError, OSError) as error:
             self._finish('failed', str(error))
         else:
             self.wheels = [path.name for path in built]

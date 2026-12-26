@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import io
 import json
 import secrets
+import urllib.error
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -11,11 +13,36 @@ import pytest
 from django.conf import settings
 from django.test import Client
 
-from projectk import kivy_releases
+from projectk import kivy_source
 from projectk.paths import Project
 from projectk.server import views, workspace
 
 VERSIONS: list[str] = ['3.0.0', '2.3.2', '2.3.1']
+
+# kivy/_version.py as the repository has it on master.
+MASTER: str = '''MAJOR = 3
+MINOR = 0
+MICRO = 0
+RELEASE = False
+
+__version__ = '%d.%d.%d' % (MAJOR, MINOR, MICRO)
+
+if not RELEASE:
+    __version__ += '.dev0'
+'''
+
+
+def version(value: str) -> dict[str, str]:
+    return {'kind': 'version', 'value': value}
+
+
+class Answer(io.BytesIO):
+    # What urlopen gives: read in a `with`.
+    def __enter__(self) -> Answer:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
 
 
 @pytest.fixture(scope='session', autouse=True)
@@ -35,7 +62,17 @@ def space(
 ) -> Iterator[workspace.Workspace]:
     # No network: the releases are these.
     monkeypatch.setattr(
-        kivy_releases, 'versions', lambda cache: list(VERSIONS))
+        kivy_source, 'versions', lambda cache: list(VERSIONS))
+
+    def opened(url: str, timeout: float) -> Answer:
+        # The repository has master, and nothing else.
+        if url == kivy_source.VERSION_FILE.format(
+                kivy_source.REPOSITORY, 'master'):
+            return Answer(MASTER.encode())
+        raise urllib.error.HTTPError(url, 404, 'Not Found', None, None)
+
+    monkeypatch.setattr(kivy_source, '_open', opened)
+    kivy_source._found.clear()
     current = workspace.Workspace(Project(tmp_path))
     workspace.use(current)
     yield current
@@ -70,13 +107,14 @@ def test_state_says_what_can_be_picked(
         page: Client, space: workspace.Workspace) -> None:
     state = page.get('/api/state').json()
     assert state['versions'] == VERSIONS
+    assert state['oldest'] == '2.3.1'
     assert state['wheelhouse'] == str(space.project.wheelhouse)
     vulkan = {entry['name']: entry for entry in state['tree']}['kivy-vulkan']
     assert [child['name'] for child in vulkan['children']] == [
         'kivy-vulkan/external-providers', 'kivy-vulkan/image-save',
         'kivy-vulkan/no-sdl']
     for child in vulkan['children']:
-        assert child['versions'] == ['2.3.2', '2.3.1']
+        assert child['kivy'] == '>=2.3.1,<3.0'
         assert child['children'] == []
     assert state['hostPlatform'] in [
         entry['name'] for entry in state['platforms'] if entry['available']]
@@ -90,7 +128,11 @@ def test_state_says_what_can_be_picked(
 
 def test_preview_lists_the_merged_patch(page: Client) -> None:
     preview = post(page, '/api/preview', {
-        'kivy': '2.3.1', 'patches': ['kivy-vulkan']}).json()
+        'source': version('2.3.1'), 'patches': ['kivy-vulkan']}).json()
+    assert preview['version'] == '2.3.1'
+    assert preview['offered'] == [
+        'kivy-vulkan/external-providers', 'kivy-vulkan/image-save',
+        'kivy-vulkan/no-sdl']
     assert preview['files'] == [
         {'path': 'kivy/core/__init__.py',
          'patches': ['kivy-vulkan/external-providers']},
@@ -102,26 +144,71 @@ def test_preview_lists_the_merged_patch(page: Client) -> None:
         in preview['settings']
     # One patch of the group: only what it says.
     preview = post(page, '/api/preview', {
-        'kivy': '2.3.1', 'patches': ['kivy-vulkan/image-save']}).json()
+        'source': version('2.3.1'),
+        'patches': ['kivy-vulkan/image-save']}).json()
     assert [file['path'] for file in preview['files']] == [
         'kivy/core/image/__init__.py']
     assert preview['cibuildwheel'] == {}
     assert preview['settings'] == []
 
 
+def test_a_branch_or_a_commit_is_the_kivy_its_version_file_says(
+        page: Client) -> None:
+    # A patch enabled for another Kivy is left out, not refused: master is
+    # 3.0.0.dev0, which the patches for 2.3.1 and later 2.x are not for.
+    preview = post(page, '/api/preview', {
+        'source': {'kind': 'branch', 'value': 'master'},
+        'patches': ['kivy-vulkan/image-save']}).json()
+    assert preview['version'] == '3.0.0.dev0'
+    assert preview['offered'] == []
+    assert preview['files'] == []
+    response = post(page, '/api/preview', {
+        'source': {'kind': 'branch', 'value': 'no-such'}, 'patches': []})
+    assert response.status_code == 400
+    assert response.json()['error'] == 'kivy/kivy has no branch no-such'
+    response = post(page, '/api/preview', {
+        'source': {'kind': 'commit', 'value': '0123abc'}, 'patches': []})
+    assert response.json()['error'] == 'kivy/kivy has no commit 0123abc'
+
+
+def test_what_is_no_source_of_kivy_is_said(page: Client) -> None:
+    def refusal(kind: str, value: str) -> str:
+        response = post(page, '/api/preview', {
+            'source': {'kind': kind, 'value': value}, 'patches': []})
+        assert response.status_code == 400
+        return response.json()['error']
+
+    # Nothing before 2.3.1, whatever PyPI has.
+    assert 'too old: this works from 2.3.1 and up' in refusal(
+        'version', '2.3.0')
+    assert 'too old' in refusal('version', '1.11.1')
+    assert 'PyPI has no Kivy 2.9.9' in refusal('version', '2.9.9')
+    assert 'is no version of Kivy' in refusal('version', 'newest')
+    assert 'no version of Kivy is given' in refusal('version', '')
+    assert 'is no name of a branch' in refusal('branch', '../../etc')
+    assert 'is no name of a branch' in refusal('branch', 'a b')
+    assert 'is no commit id' in refusal('commit', 'master')
+    assert 'is no commit id' in refusal('commit', 'abc')
+    assert 'version, branch or commit' in refusal('tag', '2.3.2')
+
+
 def test_what_cannot_be_built_is_said(page: Client) -> None:
     response = post(page, '/api/builds', {
-        'kivy': '3.0.0', 'patches': ['kivy-vulkan'],
+        'source': version('3.0.0'), 'patches': ['kivy-vulkan'],
         'platforms': ['macos'], 'pythons': ['cp313']})
     assert response.status_code == 400
     assert 'no patches for Kivy 3.0.0' in response.json()['error']
     response = post(page, '/api/builds', {
-        'kivy': '2.3.2', 'patches': [], 'platforms': [],
+        'source': version('2.3.0'), 'patches': [],
+        'platforms': ['macos'], 'pythons': ['cp313']})
+    assert 'too old' in response.json()['error']
+    response = post(page, '/api/builds', {
+        'source': version('2.3.2'), 'patches': [], 'platforms': [],
         'pythons': ['cp313']})
     assert 'no platform' in response.json()['error']
     # Nothing older than 3.13 is built.
     response = post(page, '/api/builds', {
-        'kivy': '2.3.2', 'patches': [], 'platforms': ['macos'],
+        'source': version('2.3.2'), 'patches': [], 'platforms': ['macos'],
         'pythons': ['cp312']})
     assert 'there is no Python cp312' in response.json()['error']
     assert page.get('/api/builds/1').status_code == 404

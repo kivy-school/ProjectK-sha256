@@ -9,9 +9,9 @@ import webbrowser
 from collections.abc import Sequence
 from pathlib import Path
 
-from . import builds, patch_sets
+from . import builds, kivy_source, patch_sets
 from .builds import BuildError, BuildRequest, Cancelled, Runner
-from .kivy_releases import ReleaseError
+from .kivy_source import Source, SourceError
 from .patch_sets import PatchSetError
 from .paths import Project, patch_sets_root
 
@@ -69,9 +69,21 @@ def serve(project: Project, port: int, browser: bool) -> int:
     return 0
 
 
+def source_of(args: argparse.Namespace) -> Source:
+    # One of them: a version, --branch or --commit.
+    given = [Source(kind, value) for kind, value in (
+        ('version', args.kivy), ('branch', args.branch),
+        ('commit', args.commit)) if value]
+    if len(given) != 1:
+        raise SourceError(
+            'name the Kivy to build once: a version like 2.3.2, '
+            '--branch or --commit')
+    return given[0]
+
+
 def request_of(args: argparse.Namespace) -> BuildRequest:
     return BuildRequest(
-        kivy=args.kivy,
+        source=source_of(args),
         patches=tuple(args.patch),
         platforms=tuple(args.platform) or (builds.host_platform(),),
         pythons=tuple(args.python) or (builds.HOST_PYTHON,))
@@ -88,7 +100,7 @@ def build(project: Project, args: argparse.Namespace) -> int:
     except KeyboardInterrupt:
         runner.cancel()
         return 130
-    except (BuildError, PatchSetError, ReleaseError, Cancelled) as error:
+    except (BuildError, PatchSetError, SourceError, Cancelled) as error:
         say('error: {}'.format(error))
         return 1
     return 0
@@ -111,8 +123,9 @@ def patches() -> int:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog='projectk',
-        description='Builds Kivy wheels from a release and the patches '
-                    'picked for it, into ./wheelhouse. Without a command, '
+        description='Builds Kivy wheels from a release, a branch or a '
+                    'commit and the patches picked for it, into '
+                    './wheelhouse. Without a command, '
                     'serves the GUI and opens it in the browser.')
     parser.add_argument(
         '--project', type=Path, default=Path.cwd(),
@@ -126,10 +139,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     commands = parser.add_subparsers(dest='command')
     commands.add_parser('patches', help='list the tree of patches')
     for name, text in (
-            ('build', 'patch a release and build its wheels'),
-            ('patch', 'patch a release and stop there')):
+            ('build', 'patch Kivy and build its wheels'),
+            ('patch', 'patch Kivy and stop there')):
         command = commands.add_parser(name, help=text)
-        command.add_argument('kivy', help='the release of Kivy, like 2.3.2')
+        command.add_argument(
+            'kivy', nargs='?', default='',
+            help='the release of Kivy, like 2.3.2 ({} and up)'.format(
+                kivy_source.OLDEST))
+        command.add_argument(
+            '--branch', default='', metavar='NAME',
+            help='a branch of {} instead, like master'.format(
+                kivy_source.REPOSITORY))
+        command.add_argument(
+            '--commit', default='', metavar='ID',
+            help='a commit of {} instead'.format(kivy_source.REPOSITORY))
         command.add_argument(
             '--patch', action='append', default=[], metavar='NAME',
             help='a patch, or a group for all that is in it, like '

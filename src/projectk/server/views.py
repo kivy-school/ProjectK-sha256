@@ -11,6 +11,7 @@ from django.http import (
 from django.views.static import serve
 
 from ..builds import BuildError, BuildRequest
+from ..kivy_source import Source, SourceError
 from ..patch_sets import PatchSetError
 from ..paths import web_root
 from .workspace import current
@@ -79,7 +80,7 @@ def api(methods: tuple[str, ...]) -> Callable[[View], View]:
                     request.method, request.path), 405)
             try:
                 return view(request, *args, **kwargs)
-            except (BuildError, PatchSetError) as error:
+            except (BuildError, PatchSetError, SourceError) as error:
                 return failure(str(error), 400)
         return checked
     return decorate
@@ -107,6 +108,14 @@ def names(data: dict[str, Any], key: str) -> tuple[str, ...]:
     return tuple(value)
 
 
+def source_of(data: dict[str, Any]) -> Source:
+    # `source`: {"kind": "version" | "branch" | "commit", "value": "..."}
+    said = data.get('source')
+    if not isinstance(said, dict):
+        raise BuildError('`source` has to say the kind and the value')
+    return Source(str(said.get('kind', '')), str(said.get('value', '')).strip())
+
+
 @api(('GET',))
 def state(request: HttpRequest) -> HttpResponseBase:
     return JsonResponse(current().state())
@@ -116,14 +125,14 @@ def state(request: HttpRequest) -> HttpResponseBase:
 def preview(request: HttpRequest) -> HttpResponseBase:
     data = body(request)
     return JsonResponse(current().preview(
-        str(data.get('kivy', '')), list(names(data, 'patches'))))
+        source_of(data), list(names(data, 'patches'))))
 
 
 @api(('POST',))
 def start(request: HttpRequest) -> HttpResponseBase:
     data = body(request)
     job = current().start(BuildRequest(
-        kivy=str(data.get('kivy', '')),
+        source=source_of(data),
         patches=names(data, 'patches'),
         platforms=names(data, 'platforms'),
         pythons=names(data, 'pythons')))
@@ -146,7 +155,8 @@ def build(request: HttpRequest, number: int) -> HttpResponseBase:
         'error': job.error,
         # What it was asked to build, for a page that did not ask for it.
         'order': {
-            'kivy': job.request.kivy,
+            'source': {'kind': job.request.source.kind,
+                       'value': job.request.source.value},
             'patches': list(job.request.patches),
             'platforms': list(job.request.platforms),
             'pythons': list(job.request.pythons),

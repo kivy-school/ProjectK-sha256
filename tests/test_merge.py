@@ -225,6 +225,17 @@ def test_later_configuration_has_the_last_word() -> None:
           'build': 'b'}
 
 
+def test_the_version_of_a_source_is_read_from_its_version_file() -> None:
+    from projectk.kivy_source import read_version
+    parts = 'MAJOR = 2\nMINOR = 3\nMICRO = 1\nRELEASE = {}\n' \
+        "__version__ = '%d.%d.%d' % (MAJOR, MINOR, MICRO)\n" \
+        "if not RELEASE:\n    __version__ += '{}'\n"
+    assert read_version(parts.format('True', '')) == '2.3.1'
+    assert read_version(parts.format('False', '.dev0')) == '2.3.1.dev0'
+    assert read_version(parts.format('False', 'rc2')) == '2.3.1rc2'
+    assert read_version("__version__ = '2.2.0'\n") == '2.2.0'
+
+
 def test_kivy_vulkan_is_for_2_3_1_and_what_comes_after() -> None:
     tree = patch_sets.discover(patch_sets_root())
     vulkan = {node.name: node for node in tree}['kivy-vulkan']
@@ -234,7 +245,8 @@ def test_kivy_vulkan_is_for_2_3_1_and_what_comes_after() -> None:
     for patch in vulkan.leaves():
         for version in ('2.3.1', '2.3.2', '2.3.3', '2.4.0'):
             assert patch.is_for(version), (patch.name, version)
-        for version in ('2.2.1', '2.3.0', '3.0.0'):
+        # Not what is on the way to Kivy 3 either: master.
+        for version in ('2.2.1', '2.3.0', '3.0.0.dev0', '3.0.0'):
             assert not patch.is_for(version), (patch.name, version)
     # The whole of it is one file of patches and a build without SDL.
     assert names(patch_sets.select(tree, ['kivy-vulkan'], '2.3.2')) == names(
