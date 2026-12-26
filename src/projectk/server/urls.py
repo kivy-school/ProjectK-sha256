@@ -6,7 +6,10 @@ from . import views
 
 urlpatterns: list[URLPattern] = [
     path('', views.index),
+    # The page has no icon; a browser asks for these all the same.
     path('favicon.ico', views.no_icon),
+    path('apple-touch-icon.png', views.no_icon),
+    path('apple-touch-icon-precomposed.png', views.no_icon),
     path('api/state', views.state),
     path('api/preview', views.preview),
     path('api/builds', views.start),

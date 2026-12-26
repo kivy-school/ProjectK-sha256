@@ -33,7 +33,7 @@ struct SourcePicker {
                 .font(Theme.detail)
                 .foregroundStyle(workbench.sourceProblem == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(Theme.bad))
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .lineLimit(3, reservesSpace: true)
+                .lineLimit(2, reservesSpace: true)
         }
     }
 
