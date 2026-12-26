@@ -1,0 +1,87 @@
+{
+  "originHash" : "16713c57f49fae5863635d9d50146cfcc3615d55a2c54004bfb4572f97e78d44",
+  "pins" : [
+    {
+      "identity" : "javascriptkit",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/swiftwasm/JavaScriptKit.git",
+      "state" : {
+        "revision" : "1db19018c02a5d072e27baa8c8f926d037387453",
+        "version" : "0.63.1"
+      }
+    },
+    {
+      "identity" : "nucleantapplication",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/NucleantUI/NucleantApplication.git",
+      "state" : {
+        "revision" : "501fbaa307cfde64a1c73f9d2f1fc812dbca19db",
+        "version" : "0.1.10"
+      }
+    },
+    {
+      "identity" : "nucleantgeometry",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/NucleantUI/NucleantGeometry",
+      "state" : {
+        "revision" : "ce1e96d0510cc1ddfe085370cc633b464c3757ad",
+        "version" : "0.0.1"
+      }
+    },
+    {
+      "identity" : "nucleantskia",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/NucleantUI/NucleantSkia.git",
+      "state" : {
+        "revision" : "3c8a56ad9059595d7e5b2dbc6cbee589025f4814",
+        "version" : "0.1.1"
+      }
+    },
+    {
+      "identity" : "nucleantthorvg",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/NucleantUI/NucleantThorVG.git",
+      "state" : {
+        "revision" : "420784be384f3e2f608c08d3dac132d4309d9d59",
+        "version" : "0.1.0"
+      }
+    },
+    {
+      "identity" : "nucleantui",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/NucleantUI/NucleantUI.git",
+      "state" : {
+        "revision" : "6770ecebdb2003932074b52a44fd6029560b1d76",
+        "version" : "0.3.21"
+      }
+    },
+    {
+      "identity" : "nucleantvulkan",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/NucleantUI/NucleantVulkan.git",
+      "state" : {
+        "revision" : "5eeb8d2670a1ee4e260279090f378bb30b1a9d39",
+        "version" : "0.1.7"
+      }
+    },
+    {
+      "identity" : "swift-syntax",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/swiftlang/swift-syntax",
+      "state" : {
+        "revision" : "79e4b74a295b6eb74a8b585e3a39d29e70c1dbd1",
+        "version" : "603.0.2"
+      }
+    },
+    {
+      "identity" : "yams",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/jpsim/Yams",
+      "state" : {
+        "revision" : "ec58c1dfc0eed69642d2a68458449e72edcdcabf",
+        "version" : "6.4.1"
+      }
+    }
+  ],
+  "version" : 3
+}

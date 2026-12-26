@@ -1,0 +1,222 @@
+import Foundation
+import Testing
+@testable import ProjectKModel
+
+@MainActor
+struct WorkbenchTests {
+    let fake = FakeServer()
+
+    private func loaded() async -> Workbench {
+        await fake.answer("/api/state", stateJSON)
+        await fake.answer("/api/preview", #"{"files": [], "settings": []}"#)
+        let workbench = Workbench(server: fake.server, pollInterval: .zero)
+        await workbench.load()
+        await workbench.settle()
+        return workbench
+    }
+
+    @Test func loadingPicksTheNewestReleaseAndThisMachine() async {
+        let workbench = await loaded()
+        #expect(workbench.isLoaded)
+        #expect(workbench.version == "3.0.0")
+        #expect(workbench.chosenPlatforms == ["macos"])
+        #expect(workbench.chosenPythons == ["cp313"])
+        #expect(workbench.enabledPatches.isEmpty)
+        #expect(workbench.patches.map(\.name) == [
+            "kivy-vulkan/external-providers", "kivy-vulkan/window/no-sdl", "kivy-vulkan/window/metal-layer",
+            "mobile-support",
+        ])
+        #expect(workbench.wheels == ["old.whl"])
+        #expect(workbench.wheelhouseInProject == "./wheelhouse")
+        #expect(workbench.problem == nil)
+    }
+
+    @Test func aPatchThatIsNotForTheReleaseCannotBeEnabled() async {
+        let workbench = await loaded()
+        workbench.setPatches("kivy-vulkan/external-providers", enabled: true)
+        #expect(workbench.enabledPatches.isEmpty)
+        workbench.pick(version: "2.3.2")
+        workbench.setPatches("mobile-support", enabled: true)
+        workbench.setPatches("kivy-vulkan/external-providers", enabled: true)
+        // In the order of the tree, not the order they were enabled in.
+        #expect(workbench.orderedPatches == ["kivy-vulkan/external-providers", "mobile-support"])
+        // Back on a release it is not for, it is dropped.
+        workbench.pick(version: "3.0.0")
+        #expect(workbench.orderedPatches == ["mobile-support"])
+        await workbench.settle()
+    }
+
+    @Test func aGroupEnablesItsPatchesForTheRelease() async throws {
+        let workbench = await loaded()
+        let vulkan = try #require(workbench.tree.first)
+        let window = try #require(vulkan.children.last)
+        workbench.pick(version: "2.3.2")
+        #expect(workbench.offeredCount(in: vulkan) == 2)
+        #expect(!workbench.isEnabled(vulkan))
+
+        workbench.setPatches("kivy-vulkan", enabled: true)
+        #expect(workbench.orderedPatches == ["kivy-vulkan/external-providers", "kivy-vulkan/window/no-sdl"])
+        #expect(workbench.isEnabled(vulkan))
+        #expect(workbench.isEnabled(window))
+        #expect(workbench.enabledCount(in: vulkan) == 2)
+
+        // One of them off: the group is no longer wholly enabled.
+        workbench.setPatches("kivy-vulkan/window/no-sdl", enabled: false)
+        #expect(!workbench.isEnabled(vulkan))
+        #expect(!workbench.isEnabled(window))
+        #expect(workbench.enabledCount(in: vulkan) == 1)
+
+        // A group inside of it, then all of it off.
+        workbench.setPatches("kivy-vulkan/window", enabled: true)
+        #expect(workbench.isEnabled(vulkan))
+        workbench.setPatches("kivy-vulkan", enabled: false)
+        #expect(workbench.enabledPatches.isEmpty)
+
+        // On another release the group is other patches.
+        workbench.pick(version: "3.0.0")
+        #expect(workbench.isOffered(vulkan))
+        workbench.setPatches("kivy-vulkan", enabled: true)
+        #expect(workbench.orderedPatches == ["kivy-vulkan/window/metal-layer"])
+        #expect(workbench.isEnabled(vulkan))
+        await workbench.settle()
+    }
+
+    @Test func enablingAPatchAsksForTheMergedPatch() async {
+        let workbench = await loaded()
+        workbench.pick(version: "2.3.2")
+        await fake.answer(
+            "/api/preview",
+            """
+            {"files": [{"path": "kivy/core/__init__.py", "patches": ["kivy-vulkan/external-providers"]}],
+             "settings": [{"key": "environment.USE_SDL2", "value": "0"}]}
+            """
+        )
+        workbench.setPatches("kivy-vulkan/external-providers", enabled: true)
+        await workbench.settle()
+        #expect(workbench.mergedFiles == [
+            MergedFile(path: "kivy/core/__init__.py", patches: ["kivy-vulkan/external-providers"])
+        ])
+        #expect(workbench.mergedSettings == [BuildSetting(key: "environment.USE_SDL2", value: "0")])
+        let asked = await fake.bodies(of: "/api/preview").last
+        #expect(asked?.contains(#""kivy":"2.3.2""#) == true)
+        #expect(asked?.contains(#""patches":["kivy-vulkan\/external-providers"]"#) == true)
+    }
+
+    @Test func onlyWhatThisMachineBuildsCanBeChosen() async {
+        let workbench = await loaded()
+        workbench.setPlatform("windows", chosen: true)
+        workbench.setPlatform("ios", chosen: true)
+        #expect(workbench.chosenPlatforms == ["macos", "ios"])
+        workbench.setPlatform("macos", chosen: false)
+        workbench.setPlatform("ios", chosen: false)
+        #expect(!workbench.canBuild)
+        workbench.setPython("cp39", chosen: true)
+        #expect(workbench.chosenPythons == ["cp313"])
+    }
+
+    @Test func aPlatformNeedsOneOfItsPythonsChosen() async {
+        let workbench = await loaded()
+        #expect(workbench.blocker == nil)
+        #expect(workbench.isBuilt("cp312"))
+        workbench.setPlatform("macos", chosen: false)
+        #expect(workbench.blocker == "Choose a platform to build for.")
+        #expect(!workbench.isBuilt("cp312"))
+        // iOS has no cp312 wheels.
+        workbench.setPlatform("ios", chosen: true)
+        #expect(!workbench.isBuilt("cp312"))
+        #expect(workbench.isBuilt("cp313"))
+        workbench.setPython("cp313", chosen: false)
+        #expect(workbench.blocker == "Choose a Python to build for.")
+        workbench.setPython("cp312", chosen: true)
+        #expect(workbench.blocker == "None of the chosen Pythons has iOS wheels.")
+        #expect(!workbench.canBuild)
+        workbench.setPython("cp314", chosen: true)
+        #expect(workbench.canBuild)
+    }
+
+    @Test func aBuildIsFollowedToItsEnd() async {
+        let workbench = await loaded()
+        workbench.pick(version: "2.3.2")
+        workbench.setPatches("kivy-vulkan", enabled: true)
+        await workbench.settle()
+        await fake.answer("/api/builds", #"{"build": 1}"#)
+        await fake.answer("/api/builds/1", """
+            {"build": 1, "status": "running", "error": "", "wheels": [],
+             "order": {"kivy": "2.3.2", "patches": ["kivy-vulkan/external-providers", "kivy-vulkan/window/no-sdl"],
+                       "platforms": ["macos"], "pythons": ["cp313"]},
+             "lines": ["== Kivy 2.3.2", "source in /x"], "next": 2}
+            """)
+        await fake.answer("/api/builds/1", """
+            {"build": 1, "status": "done", "error": "", "wheels": ["kivy.whl"],
+             "lines": ["== cibuildwheel --platform macos", "$ cibuildwheel"], "next": 4}
+            """)
+        await fake.answer("/api/wheels", #"{"wheels": ["kivy.whl", "old.whl"]}"#)
+
+        #expect(await workbench.startBuild())
+        #expect(workbench.isBuilding)
+        #expect(!workbench.canBuild)
+        #expect(workbench.build?.order?.kivy == "2.3.2")
+        await workbench.settle()
+
+        let build = workbench.build
+        #expect(build?.status == .done)
+        #expect(build?.wheels == ["kivy.whl"])
+        #expect(build?.lines.map(\.id) == [0, 1, 2, 3])
+        #expect(build?.step == "cibuildwheel --platform macos")
+        #expect(build?.lines.last?.isCommand == true)
+        #expect(workbench.wheels == ["kivy.whl", "old.whl"])
+        #expect(workbench.canBuild)
+
+        let order = await fake.bodies(of: "/api/builds").last ?? ""
+        #expect(order.contains(#""platforms":["macos"]"#))
+        #expect(order.contains(#""pythons":["cp313"]"#))
+        #expect(order.contains(#""patches":["kivy-vulkan\/external-providers","kivy-vulkan\/window\/no-sdl"]"#))
+        #expect(build?.order?.patches == ["kivy-vulkan/external-providers", "kivy-vulkan/window/no-sdl"])
+        // Each time it asked for what came after what it had.
+        let asked = await fake.requests.map(\.path).filter { $0.hasPrefix("/api/builds/1") }
+        #expect(asked == ["/api/builds/1?after=0", "/api/builds/1?after=2"])
+    }
+
+    @Test func whatTheServerRefusesIsShown() async {
+        let workbench = await loaded()
+        await fake.answer("/api/builds", status: 400, #"{"error": "a build is running already"}"#)
+        #expect(await workbench.startBuild() == false)
+        #expect(workbench.problem == "a build is running already")
+        #expect(workbench.build == nil)
+        workbench.dismissProblem()
+        #expect(workbench.problem == nil)
+    }
+
+    @Test func onlyTheLastLinesOfALongBuildAreKept() {
+        var run = BuildRun(number: 1)
+        let lines = (0..<1000).map { "line \($0)" }
+        let progress = BuildProgress(
+            build: 1, status: .running, error: "", order: nil, wheels: [], lines: lines, next: 1000
+        )
+        run.take(progress, limit: 600)
+        #expect(run.lines.count == 600)
+        #expect(run.lines.first?.id == 400)
+        #expect(run.lineCount == 1000)
+    }
+
+    @Test func aPageLoadedAgainFindsItsBuild() async {
+        await fake.answer("/api/state", stateJSON.replacing(#""build": null"#, with: #""build": 3"#))
+        await fake.answer("/api/preview", #"{"files": [], "settings": []}"#)
+        await fake.answer("/api/builds/3", """
+            {"build": 3, "status": "failed", "error": "cibuildwheel ended with 1", "wheels": [],
+             "order": {"kivy": "2.3.1", "patches": [], "platforms": ["ios"], "pythons": ["cp313", "cp314"]},
+             "lines": ["== cibuildwheel ended with 1"], "next": 1}
+            """)
+        await fake.answer("/api/wheels", #"{"wheels": []}"#)
+        let workbench = Workbench(server: fake.server, pollInterval: .zero)
+        await workbench.load()
+        await workbench.settle()
+        #expect(workbench.build?.number == 3)
+        #expect(workbench.build?.status == .failed)
+        #expect(workbench.build?.error == "cibuildwheel ended with 1")
+        // What it was asked to build, the server says.
+        #expect(workbench.build?.order == BuildOrder(
+            kivy: "2.3.1", patches: [], platforms: ["ios"], pythons: ["cp313", "cp314"]
+        ))
+    }
+}
