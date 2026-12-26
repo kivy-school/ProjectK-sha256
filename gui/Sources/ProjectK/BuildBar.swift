@@ -48,8 +48,8 @@ struct BuildBar {
     /// What a press of the button builds, in a line.
     private var summary: String {
         let count = workbench.enabledPatches.count
-        let patched = count == 0 ? "as released" : "with \(count) \(count == 1 ? "patch" : "patches")"
-        return "Kivy \(workbench.version) \(patched), into \(workbench.wheelhouseInProject)"
+        let patched = count == 0 ? "as it is" : "with \(count) \(count == 1 ? "patch" : "patches")"
+        return "\(workbench.kivyTitle) \(patched), into \(workbench.wheelhouseInProject)"
     }
 
     private func build() {

@@ -39,10 +39,23 @@ struct PatchGroupLabel {
                         .foregroundStyle(.secondary)
                 }
             }
-            Spacer()
-            Text(offered == 0 ? "none for Kivy \(workbench.version)" : "\(enabled) of \(offered)")
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Text(count(enabled, of: offered))
                 .font(Theme.detail)
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .fixedSize()
+        }
+    }
+
+    /// How much of the group is enabled, of what is for the picked Kivy.
+    private func count(_ enabled: Int, of offered: Int) -> String {
+        if offered > 0 {
+            "\(enabled) of \(offered)"
+        } else if let version = workbench.kivyVersion {
+            "none for Kivy \(version)"
+        } else {
+            ""
         }
     }
 }

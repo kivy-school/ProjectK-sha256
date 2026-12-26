@@ -2,8 +2,8 @@
 //  Workbench.swift
 //  ProjectK
 //
-//  What the app works on: the release of Kivy and the patches enabled for
-//  it, the platforms to build for, and the build the server runs with them.
+//  What the app works on: the Kivy to build and the patches enabled for it,
+//  the platforms to build for, and the build the server runs with them.
 //  Everything it knows it asks the server, and every build is the server's:
 //  the app picks, starts, follows and cancels.
 //
@@ -21,8 +21,12 @@ public final class Workbench {
     /// The folder the `projectk` command was started in.
     public private(set) var project = ""
     public private(set) var wheelhouse = ""
-    /// The releases of Kivy, the newest first.
+    /// The releases of Kivy this works with, the newest first.
     public private(set) var versions: [String] = []
+    /// The oldest Kivy it takes.
+    public private(set) var oldest = ""
+    /// The repository a branch or a commit is taken from.
+    public private(set) var repository = ""
     /// The tree of patches: its top folders.
     public private(set) var tree: [PatchNode] = []
     public private(set) var platforms: [PlatformInfo] = []
@@ -33,7 +37,11 @@ public final class Workbench {
 
     // MARK: What is picked
 
-    public private(set) var version = ""
+    /// What the Kivy to build is named by: a version, a branch or a commit.
+    public private(set) var sourceKind = SourceKind.version
+    /// What is typed for each kind. Each keeps its own while another is
+    /// looked at.
+    private var sourceTexts: [SourceKind: String] = [.branch: "master"]
     /// The enabled patches, by name. Groups are not in it: a group is
     /// enabled as far as the patches under it are.
     public private(set) var enabledPatches: Set<String> = []
@@ -42,6 +50,15 @@ public final class Workbench {
 
     // MARK: What comes of it
 
+    /// The version of Kivy the source is, once the server has said it: a
+    /// branch and a commit have one too, and the patches go by it.
+    public private(set) var kivyVersion: String?
+    /// The patches that are for that Kivy, by name.
+    public private(set) var offeredPatches: Set<String> = []
+    /// Why what is typed is no Kivy that can be built.
+    public private(set) var sourceProblem: String?
+    /// Whether the server is being asked what the source is.
+    public private(set) var isResolving = false
     /// The enabled patches as the one patch they are merged into.
     public private(set) var mergedFiles: [MergedFile] = []
     /// What the enabled patches add to how Kivy is built.
@@ -52,12 +69,19 @@ public final class Workbench {
 
     @ObservationIgnored private let server: Server
     @ObservationIgnored private let pollInterval: Duration
+    @ObservationIgnored private let typingPause: Duration
     @ObservationIgnored private var previewTask: Task<Void, Never>?
     @ObservationIgnored private var followTask: Task<Void, Never>?
 
-    public init(server: Server = .page, pollInterval: Duration = .milliseconds(400)) {
+    /// - Parameter typingPause: How long nothing has to be typed before the
+    ///   server is asked what the typed source is.
+    public init(
+        server: Server = .page, pollInterval: Duration = .milliseconds(400),
+        typingPause: Duration = .milliseconds(350)
+    ) {
         self.server = server
         self.pollInterval = pollInterval
+        self.typingPause = typingPause
     }
 
     // MARK: - Loading
@@ -70,12 +94,14 @@ public final class Workbench {
             project = state.project
             wheelhouse = state.wheelhouse
             versions = state.versions
+            oldest = state.oldest
+            repository = state.repository
             tree = state.tree
             platforms = state.platforms
             pythons = state.pythons
             wheels = state.wheels
             if !isLoaded {
-                version = state.versions.first ?? ""
+                sourceTexts[.version] = state.versions.first ?? ""
                 chosenPlatforms = Set(state.platforms.filter { $0.available && $0.name == state.hostPlatform }.map(\.name))
                 chosenPythons = Set(state.pythons.filter { $0 == state.hostPython })
                 isLoaded = true
@@ -97,7 +123,40 @@ public final class Workbench {
         return "." + wheelhouse.dropFirst(project.count)
     }
 
-    // MARK: - Picking
+    // MARK: - The Kivy to build
+
+    /// What is typed for the picked kind.
+    public var sourceText: String {
+        sourceTexts[sourceKind] ?? ""
+    }
+
+    /// The Kivy to build, as it is picked and typed.
+    public var source: KivySource {
+        KivySource(kind: sourceKind, value: sourceText.trimmingCharacters(in: .whitespaces))
+    }
+
+    /// The Kivy to build in a line, with the version a branch or a commit
+    /// turned out to be: `Kivy 2.3.2`, `Kivy master (3.0.0.dev0)`.
+    public var kivyTitle: String {
+        guard let kivyVersion, sourceKind != .version else { return source.label }
+        return "\(source.label) (\(kivyVersion))"
+    }
+
+    public func pick(kind: SourceKind) {
+        guard kind != sourceKind else { return }
+        sourceKind = kind
+        schedulePreview()
+    }
+
+    /// Takes what is typed into the field of the picked kind. The server is
+    /// asked what it is once the typing pauses.
+    public func type(_ text: String) {
+        guard text != sourceText else { return }
+        sourceTexts[sourceKind] = text
+        schedulePreview(typed: true)
+    }
+
+    // MARK: - Picking patches
 
     /// Every patch of the tree, in the order they are merged in.
     public var patches: [PatchNode] {
@@ -109,15 +168,15 @@ public final class Workbench {
         patches.map(\.name).filter(enabledPatches.contains)
     }
 
-    /// Whether a patch is for the picked release, or a group has a patch
-    /// under it that is.
+    /// Whether a patch is for the Kivy that is picked, or a group has a
+    /// patch under it that is.
     public func isOffered(_ node: PatchNode) -> Bool {
-        node.isFor(version)
+        node.patches.contains { offeredPatches.contains($0.name) }
     }
 
-    /// How many of the patches under a node are for the picked release.
+    /// How many of the patches under a node are for the Kivy that is picked.
     public func offeredCount(in node: PatchNode) -> Int {
-        node.patches.count { $0.isFor(version) }
+        node.patches.count { offeredPatches.contains($0.name) }
     }
 
     /// How many of the patches under a node are enabled.
@@ -125,29 +184,21 @@ public final class Workbench {
         node.patches.count { enabledPatches.contains($0.name) }
     }
 
-    /// Whether every patch under a node that is for the picked release is
+    /// Whether every patch under a node that is for the picked Kivy is
     /// enabled: what a group's checkbox says.
     public func isEnabled(_ node: PatchNode) -> Bool {
         let offered = offeredCount(in: node)
         return offered > 0 && enabledCount(in: node) == offered
     }
 
-    public func pick(version: String) {
-        guard version != self.version, versions.contains(version) else { return }
-        self.version = version
-        // A patch that is not for this release cannot stay enabled.
-        enabledPatches = Set(patches.filter { enabledPatches.contains($0.name) && $0.isFor(version) }.map(\.name))
-        schedulePreview()
-    }
-
     /// Enables or disables a patch, or with the name of a group every patch
-    /// under it that is for the picked release.
+    /// under it that is for the picked Kivy.
     public func setPatches(_ name: String, enabled: Bool) {
         guard let node = node(named: name, in: tree) else { return }
         for patch in node.patches {
             if !enabled {
                 enabledPatches.remove(patch.name)
-            } else if patch.isFor(version) {
+            } else if offeredPatches.contains(patch.name) {
                 enabledPatches.insert(patch.name)
             }
         }
@@ -166,6 +217,8 @@ public final class Workbench {
         }
         return nil
     }
+
+    // MARK: - Picking what to build for
 
     public func setPlatform(_ name: String, chosen: Bool) {
         guard platforms.contains(where: { $0.name == name && $0.available }) else { return }
@@ -194,7 +247,11 @@ public final class Workbench {
     /// What stands in the way of a build, or nothing.
     public var blocker: String? {
         guard isLoaded else { return "Asking the server…" }
-        guard !version.isEmpty else { return "Pick a release of Kivy." }
+        guard !source.value.isEmpty else { return "Type the \(sourceKind.rawValue) of Kivy to build." }
+        if let sourceProblem {
+            return sourceProblem
+        }
+        guard kivyVersion != nil, !isResolving else { return "Looking up \(source.label)…" }
         let chosen = platforms.filter { chosenPlatforms.contains($0.name) }
         guard !chosen.isEmpty else { return "Choose a platform to build for." }
         guard !chosenPythons.isEmpty else { return "Choose a Python to build for." }
@@ -204,32 +261,63 @@ public final class Workbench {
         return nil
     }
 
-    // MARK: - The merged patch
+    // MARK: - What the picks come to
 
-    private func schedulePreview() {
+    /// Has the server asked what the source is and what the enabled patches
+    /// come to for it: at once after a pick, after a pause in typing.
+    private func schedulePreview(typed: Bool = false) {
         previewTask?.cancel()
-        previewTask = Task { await refreshPreview() }
+        isResolving = !source.value.isEmpty
+        let pause = typed ? typingPause : .zero
+        previewTask = Task {
+            if pause > .zero {
+                try? await Task.sleep(for: pause)
+            }
+            if !Task.isCancelled {
+                await refreshPreview()
+            }
+        }
     }
 
     private func refreshPreview() async {
-        let order = PatchOrder(kivy: version, patches: orderedPatches)
-        guard !order.kivy.isEmpty else {
-            mergedFiles = []
-            mergedSettings = []
+        let order = PatchOrder(source: source, patches: orderedPatches)
+        guard !order.source.value.isEmpty else {
+            forget()
+            sourceProblem = nil
             return
         }
         do {
             let preview: PatchPreview = try await server.post("/api/preview", order)
             // What was picked meanwhile has an answer of its own coming.
-            guard order == PatchOrder(kivy: version, patches: orderedPatches) else { return }
+            guard order == PatchOrder(source: source, patches: orderedPatches) else { return }
+            kivyVersion = preview.version
+            offeredPatches = Set(preview.offered)
+            // A patch that is not for this Kivy cannot stay enabled.
+            enabledPatches.formIntersection(offeredPatches)
             mergedFiles = preview.files
             mergedSettings = preview.settings
+            sourceProblem = nil
+            isResolving = false
         } catch {
-            guard order == PatchOrder(kivy: version, patches: orderedPatches) else { return }
-            mergedFiles = []
-            mergedSettings = []
-            show(error)
+            guard order == PatchOrder(source: source, patches: orderedPatches) else { return }
+            forget()
+            if case .refused(let why)? = error as? ServerError {
+                // What is typed is no Kivy: said beside the field.
+                sourceProblem = why
+            } else {
+                sourceProblem = "The server could not be asked."
+                show(error)
+            }
         }
+    }
+
+    /// Nothing is known of the source any more.
+    private func forget() {
+        kivyVersion = nil
+        offeredPatches = []
+        mergedFiles = []
+        mergedSettings = []
+        isResolving = false
     }
 
     // MARK: - Building
@@ -242,14 +330,14 @@ public final class Workbench {
         blocker == nil && !isBuilding
     }
 
-    /// Has the server patch the picked release with the enabled patches and
+    /// Has the server patch the picked Kivy with the enabled patches and
     /// build its wheels, and follows what it prints. Whether the build was
     /// started.
     @discardableResult
     public func startBuild() async -> Bool {
         guard canBuild else { return false }
         let order = BuildOrder(
-            kivy: version,
+            source: source,
             patches: orderedPatches,
             platforms: platforms.map(\.name).filter(chosenPlatforms.contains),
             pythons: pythons.filter(chosenPythons.contains)
@@ -330,8 +418,8 @@ public final class Workbench {
         (error as? ServerError)?.message ?? "\(error)"
     }
 
-    /// Waits for what is under way: the merged patch being asked for, and a
-    /// build being followed to its end.
+    /// Waits for what is under way: the source and the merged patch being
+    /// asked for, and a build being followed to its end.
     public func settle() async {
         await previewTask?.value
         await followTask?.value

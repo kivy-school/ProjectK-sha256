@@ -18,7 +18,7 @@ struct MergedPatchView {
         VStack(alignment: .leading, spacing: Theme.gap) {
             SectionTitle(title: "Merged patch", detail: detail)
             if files.isEmpty && settings.isEmpty {
-                Text("No patch is enabled: Kivy \(workbench.version) is built as it was released.")
+                Text("No patch is enabled: Kivy is built as it is.")
                     .font(Theme.detail)
                     .foregroundStyle(.secondary)
             } else {

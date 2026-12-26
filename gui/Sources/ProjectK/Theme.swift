@@ -22,7 +22,11 @@ enum Theme {
     static let bad = Color(hex: 0xD1242F)
 
     static let pad = 16.0
-    static let sideBarWidth = 320.0
+    /// The side bar is a quarter of the window, and no less than what its
+    /// rows need.
+    static func sideBarWidth(in window: Double) -> Double {
+        max(320, (window * 0.25).rounded())
+    }
     static let gap = 10.0
     static let corner = 8.0
     /// A row's padding at its sides.

@@ -19,19 +19,21 @@ struct RootView {
             if let problem = workbench.problem {
                 ProblemBanner(message: problem, dismiss: workbench.dismissProblem)
             }
-            HStack(spacing: 0) {
-                SideBar(workbench: workbench, showBuild: showBuild)
-                    .frame(width: Theme.sideBarWidth)
-                    .frame(maxHeight: .infinity)
-                    .background(Theme.panel)
-                Divider()
-                NavigationStack(path: $path) {
-                    PatchScreen(workbench: workbench)
-                        .navigationDestination(for: Screen.self) { _ in
-                            BuildScreen(workbench: workbench)
-                        }
+            GeometryReader { window in
+                HStack(spacing: 0) {
+                    SideBar(workbench: workbench, showBuild: showBuild)
+                        .frame(width: Theme.sideBarWidth(in: window.size.width))
+                        .frame(maxHeight: .infinity)
+                        .background(Theme.panel)
+                    Divider()
+                    NavigationStack(path: $path) {
+                        PatchScreen(workbench: workbench)
+                            .navigationDestination(for: Screen.self) { _ in
+                                BuildScreen(workbench: workbench)
+                            }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .font(Theme.body)

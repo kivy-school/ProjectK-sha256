@@ -19,13 +19,19 @@ struct PlatformRow {
             set: { workbench.setPlatform(name, chosen: $0) }
         )
         HStack(spacing: 8) {
-            Toggle(platform.title, isOn: isOn)
-                .toggleStyle(BoxToggleStyle())
-                .disabled(!platform.available)
-            Spacer()
+            Toggle(isOn: isOn) {
+                // At its own width: a name is not to be broken.
+                Text(platform.title)
+                    .fixedSize()
+            }
+            .toggleStyle(BoxToggleStyle())
+            .disabled(!platform.available)
+            Spacer(minLength: 8)
             Text(note)
                 .font(Theme.detail)
                 .foregroundStyle(.tertiary)
+                .lineLimit(1)
+                .fixedSize()
         }
         .frame(minHeight: 30)
     }

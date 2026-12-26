@@ -32,10 +32,9 @@ struct PatchTree {
         .disclosureGroupStyle(PatchGroupStyle())
     }
 
-    /// How many of the patches for the picked release are enabled.
+    /// How many of the patches for the picked Kivy are enabled.
     private var detail: String {
-        guard workbench.isLoaded, !workbench.version.isEmpty else { return "" }
-        let offered = workbench.tree.reduce(0) { $0 + workbench.offeredCount(in: $1) }
-        return "\(workbench.enabledPatches.count) of \(offered) for Kivy \(workbench.version) enabled"
+        guard let version = workbench.kivyVersion else { return "" }
+        return "\(workbench.enabledPatches.count) of \(workbench.offeredPatches.count) for Kivy \(version) enabled"
     }
 }

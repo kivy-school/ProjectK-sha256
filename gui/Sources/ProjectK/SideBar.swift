@@ -6,8 +6,8 @@
 import NucleantUI
 import ProjectKModel
 
-/// What is built and for what: the release of Kivy, the platforms and the
-/// Pythons, what the enabled patches come to, and the button that builds.
+/// What is built and for what: the Kivy, the platforms and the Pythons,
+/// what the enabled patches come to, and the button that builds.
 @View
 struct SideBar {
     let workbench: Workbench
@@ -26,7 +26,7 @@ struct SideBar {
                             .foregroundStyle(.secondary)
                             .lineLimit(2)
                     }
-                    ReleasePicker(workbench: workbench)
+                    SourcePicker(workbench: workbench)
                     PlatformList(workbench: workbench)
                     PythonList(workbench: workbench)
                     MergedPatchView(workbench: workbench)

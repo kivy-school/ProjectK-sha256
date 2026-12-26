@@ -8,17 +8,27 @@ struct WorkbenchTests {
 
     private func loaded() async -> Workbench {
         await fake.answer("/api/state", stateJSON)
-        await fake.answer("/api/preview", #"{"files": [], "settings": []}"#)
-        let workbench = Workbench(server: fake.server, pollInterval: .zero)
+        let workbench = Workbench(server: fake.server, pollInterval: .zero, typingPause: .zero)
         await workbench.load()
         await workbench.settle()
         return workbench
     }
 
+    /// Types a source and waits for the server to say what it is.
+    private func type(_ text: String, as kind: SourceKind = .version, into workbench: Workbench) async {
+        workbench.pick(kind: kind)
+        workbench.type(text)
+        await workbench.settle()
+    }
+
     @Test func loadingPicksTheNewestReleaseAndThisMachine() async {
         let workbench = await loaded()
         #expect(workbench.isLoaded)
-        #expect(workbench.version == "3.0.0")
+        #expect(workbench.sourceKind == .version)
+        #expect(workbench.sourceText == "3.0.0")
+        #expect(workbench.kivyVersion == "3.0.0")
+        #expect(workbench.kivyTitle == "Kivy 3.0.0")
+        #expect(workbench.oldest == "2.3.1")
         #expect(workbench.chosenPlatforms == ["macos"])
         #expect(workbench.chosenPythons == ["cp313"])
         #expect(workbench.enabledPatches.isEmpty)
@@ -26,31 +36,33 @@ struct WorkbenchTests {
             "kivy-vulkan/external-providers", "kivy-vulkan/window/no-sdl", "kivy-vulkan/window/metal-layer",
             "mobile-support",
         ])
+        #expect(workbench.offeredPatches == ["kivy-vulkan/window/metal-layer", "mobile-support"])
         #expect(workbench.wheels == ["old.whl"])
         #expect(workbench.wheelhouseInProject == "./wheelhouse")
         #expect(workbench.problem == nil)
+        #expect(workbench.blocker == nil)
     }
 
-    @Test func aPatchThatIsNotForTheReleaseCannotBeEnabled() async {
+    @Test func aPatchThatIsNotForTheKivyCannotBeEnabled() async {
         let workbench = await loaded()
         workbench.setPatches("kivy-vulkan/external-providers", enabled: true)
         #expect(workbench.enabledPatches.isEmpty)
-        workbench.pick(version: "2.3.2")
+        await type("2.3.2", into: workbench)
         workbench.setPatches("mobile-support", enabled: true)
         workbench.setPatches("kivy-vulkan/external-providers", enabled: true)
         // In the order of the tree, not the order they were enabled in.
         #expect(workbench.orderedPatches == ["kivy-vulkan/external-providers", "mobile-support"])
-        // Back on a release it is not for, it is dropped.
-        workbench.pick(version: "3.0.0")
+        // Back on a Kivy it is not for, it is dropped.
+        await type("3.0.0", into: workbench)
         #expect(workbench.orderedPatches == ["mobile-support"])
-        await workbench.settle()
+        #expect(workbench.mergedFiles.map(\.patches) == [["mobile-support"]])
     }
 
-    @Test func aGroupEnablesItsPatchesForTheRelease() async throws {
+    @Test func aGroupEnablesItsPatchesForTheKivy() async throws {
         let workbench = await loaded()
         let vulkan = try #require(workbench.tree.first)
         let window = try #require(vulkan.children.last)
-        workbench.pick(version: "2.3.2")
+        await type("2.3.2", into: workbench)
         #expect(workbench.offeredCount(in: vulkan) == 2)
         #expect(!workbench.isEnabled(vulkan))
 
@@ -72,8 +84,8 @@ struct WorkbenchTests {
         workbench.setPatches("kivy-vulkan", enabled: false)
         #expect(workbench.enabledPatches.isEmpty)
 
-        // On another release the group is other patches.
-        workbench.pick(version: "3.0.0")
+        // On another Kivy the group is other patches.
+        await type("3.0.0", into: workbench)
         #expect(workbench.isOffered(vulkan))
         workbench.setPatches("kivy-vulkan", enabled: true)
         #expect(workbench.orderedPatches == ["kivy-vulkan/window/metal-layer"])
@@ -83,23 +95,69 @@ struct WorkbenchTests {
 
     @Test func enablingAPatchAsksForTheMergedPatch() async {
         let workbench = await loaded()
-        workbench.pick(version: "2.3.2")
-        await fake.answer(
-            "/api/preview",
-            """
-            {"files": [{"path": "kivy/core/__init__.py", "patches": ["kivy-vulkan/external-providers"]}],
-             "settings": [{"key": "environment.USE_SDL2", "value": "0"}]}
-            """
-        )
-        workbench.setPatches("kivy-vulkan/external-providers", enabled: true)
+        await type("2.3.2", into: workbench)
+        workbench.setPatches("kivy-vulkan", enabled: true)
         await workbench.settle()
         #expect(workbench.mergedFiles == [
-            MergedFile(path: "kivy/core/__init__.py", patches: ["kivy-vulkan/external-providers"])
+            MergedFile(path: "kivy/external-providers.py", patches: ["kivy-vulkan/external-providers"]),
+            MergedFile(path: "kivy/no-sdl.py", patches: ["kivy-vulkan/window/no-sdl"]),
         ])
         #expect(workbench.mergedSettings == [BuildSetting(key: "environment.USE_SDL2", value: "0")])
         let asked = await fake.bodies(of: "/api/preview").last
-        #expect(asked?.contains(#""kivy":"2.3.2""#) == true)
-        #expect(asked?.contains(#""patches":["kivy-vulkan\/external-providers"]"#) == true)
+        #expect(asked?.contains(#""source":{"kind":"version","value":"2.3.2"}"#) == true)
+        #expect(asked?.contains(#""patches":["kivy-vulkan\/external-providers","kivy-vulkan\/window\/no-sdl"]"#) == true)
+    }
+
+    @Test func aBranchOrACommitIsTheKivyTheServerSays() async {
+        let workbench = await loaded()
+        // The branch field starts with master, the commit field empty.
+        workbench.pick(kind: .branch)
+        #expect(workbench.sourceText == "master")
+        await workbench.settle()
+        #expect(workbench.kivyVersion == "3.0.0.dev0")
+        #expect(workbench.kivyTitle == "Kivy master (3.0.0.dev0)")
+        #expect(workbench.offeredPatches == ["mobile-support"])
+        #expect(workbench.canBuild)
+
+        workbench.pick(kind: .commit)
+        await workbench.settle()
+        #expect(workbench.sourceText.isEmpty)
+        #expect(workbench.kivyVersion == nil)
+        #expect(workbench.blocker == "Type the commit of Kivy to build.")
+        await type(" 5cddda69d0 ", as: .commit, into: workbench)
+        #expect(workbench.source == KivySource(kind: .commit, value: "5cddda69d0"))
+        #expect(workbench.kivyTitle == "Kivy 5cddda69d0 (3.0.0.dev0)")
+
+        // What was typed for a kind is there again when it is picked again.
+        workbench.pick(kind: .version)
+        #expect(workbench.sourceText == "3.0.0")
+        await workbench.settle()
+        #expect(workbench.kivyVersion == "3.0.0")
+    }
+
+    @Test func whatIsNoKivyIsSaidBesideTheField() async {
+        let workbench = await loaded()
+        workbench.setPatches("mobile-support", enabled: true)
+        await type("2.9.9", into: workbench)
+        #expect(workbench.sourceProblem == "PyPI has no Kivy 2.9.9")
+        #expect(workbench.blocker == "PyPI has no Kivy 2.9.9")
+        // Not a problem of the server: nothing to dismiss.
+        #expect(workbench.problem == nil)
+        #expect(workbench.kivyVersion == nil)
+        #expect(workbench.offeredPatches.isEmpty)
+        #expect(!workbench.canBuild)
+        #expect(await workbench.startBuild() == false)
+        // What was enabled is still enabled once there is a Kivy again.
+        await type("2.3.2", into: workbench)
+        #expect(workbench.sourceProblem == nil)
+        #expect(workbench.orderedPatches == ["mobile-support"])
+        #expect(workbench.canBuild)
+
+        await type("nope", as: .branch, into: workbench)
+        #expect(workbench.sourceProblem == "kivy/kivy has no branch nope")
+        await type("", as: .branch, into: workbench)
+        #expect(workbench.sourceProblem == nil)
+        #expect(workbench.blocker == "Type the branch of Kivy to build.")
     }
 
     @Test func onlyWhatThisMachineBuildsCanBeChosen() async {
@@ -136,13 +194,14 @@ struct WorkbenchTests {
 
     @Test func aBuildIsFollowedToItsEnd() async {
         let workbench = await loaded()
-        workbench.pick(version: "2.3.2")
+        await type("2.3.2", into: workbench)
         workbench.setPatches("kivy-vulkan", enabled: true)
         await workbench.settle()
         await fake.answer("/api/builds", #"{"build": 1}"#)
         await fake.answer("/api/builds/1", """
             {"build": 1, "status": "running", "error": "", "wheels": [],
-             "order": {"kivy": "2.3.2", "patches": ["kivy-vulkan/external-providers", "kivy-vulkan/window/no-sdl"],
+             "order": {"source": {"kind": "version", "value": "2.3.2"},
+                       "patches": ["kivy-vulkan/external-providers", "kivy-vulkan/window/no-sdl"],
                        "platforms": ["macos"], "pythons": ["cp313"]},
              "lines": ["== Kivy 2.3.2", "source in /x"], "next": 2}
             """)
@@ -155,7 +214,7 @@ struct WorkbenchTests {
         #expect(await workbench.startBuild())
         #expect(workbench.isBuilding)
         #expect(!workbench.canBuild)
-        #expect(workbench.build?.order?.kivy == "2.3.2")
+        #expect(workbench.build?.order?.source.label == "Kivy 2.3.2")
         await workbench.settle()
 
         let build = workbench.build
@@ -168,6 +227,7 @@ struct WorkbenchTests {
         #expect(workbench.canBuild)
 
         let order = await fake.bodies(of: "/api/builds").last ?? ""
+        #expect(order.contains(#""source":{"kind":"version","value":"2.3.2"}"#))
         #expect(order.contains(#""platforms":["macos"]"#))
         #expect(order.contains(#""pythons":["cp313"]"#))
         #expect(order.contains(#""patches":["kivy-vulkan\/external-providers","kivy-vulkan\/window\/no-sdl"]"#))
@@ -201,14 +261,14 @@ struct WorkbenchTests {
 
     @Test func aPageLoadedAgainFindsItsBuild() async {
         await fake.answer("/api/state", stateJSON.replacing(#""build": null"#, with: #""build": 3"#))
-        await fake.answer("/api/preview", #"{"files": [], "settings": []}"#)
         await fake.answer("/api/builds/3", """
             {"build": 3, "status": "failed", "error": "cibuildwheel ended with 1", "wheels": [],
-             "order": {"kivy": "2.3.1", "patches": [], "platforms": ["ios"], "pythons": ["cp313", "cp314"]},
+             "order": {"source": {"kind": "branch", "value": "master"}, "patches": [],
+                       "platforms": ["ios"], "pythons": ["cp313", "cp314"]},
              "lines": ["== cibuildwheel ended with 1"], "next": 1}
             """)
         await fake.answer("/api/wheels", #"{"wheels": []}"#)
-        let workbench = Workbench(server: fake.server, pollInterval: .zero)
+        let workbench = Workbench(server: fake.server, pollInterval: .zero, typingPause: .zero)
         await workbench.load()
         await workbench.settle()
         #expect(workbench.build?.number == 3)
@@ -216,7 +276,8 @@ struct WorkbenchTests {
         #expect(workbench.build?.error == "cibuildwheel ended with 1")
         // What it was asked to build, the server says.
         #expect(workbench.build?.order == BuildOrder(
-            kivy: "2.3.1", patches: [], platforms: ["ios"], pythons: ["cp313", "cp314"]
+            source: KivySource(kind: .branch, value: "master"), patches: [], platforms: ["ios"],
+            pythons: ["cp313", "cp314"]
         ))
     }
 }

@@ -10,8 +10,12 @@ public struct ServerState: Decodable, Equatable, Sendable {
     public let wheelhouse: String
     /// Why the releases could not be listed, or nothing.
     public let error: String
-    /// The releases of Kivy, the newest first.
+    /// The releases of Kivy this works with, the newest first.
     public let versions: [String]
+    /// The oldest Kivy it takes.
+    public let oldest: String
+    /// The repository a branch or a commit is taken from, like `kivy/kivy`.
+    public let repository: String
     /// The tree of patches: its top folders.
     public let tree: [PatchNode]
     public let platforms: [PlatformInfo]
@@ -25,7 +29,8 @@ public struct ServerState: Decodable, Equatable, Sendable {
     public let build: Int?
 
     public init(
-        project: String, wheelhouse: String, error: String = "", versions: [String], tree: [PatchNode],
+        project: String, wheelhouse: String, error: String = "", versions: [String], oldest: String = "",
+        repository: String = "", tree: [PatchNode],
         platforms: [PlatformInfo], pythons: [String], hostPlatform: String, hostPython: String,
         wheels: [String] = [], build: Int? = nil
     ) {
@@ -33,6 +38,8 @@ public struct ServerState: Decodable, Equatable, Sendable {
         self.wheelhouse = wheelhouse
         self.error = error
         self.versions = versions
+        self.oldest = oldest
+        self.repository = repository
         self.tree = tree
         self.platforms = platforms
         self.pythons = pythons

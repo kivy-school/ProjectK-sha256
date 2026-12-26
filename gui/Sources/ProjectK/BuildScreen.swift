@@ -38,8 +38,8 @@ struct BuildScreen {
     /// What it was asked to build.
     private func order(of build: BuildRun) -> String {
         guard let order = build.order else { return "Build \(build.number)" }
-        let patches = order.patches.isEmpty ? "as released" : "with \(order.patches.joined(separator: ", "))"
+        let patches = order.patches.isEmpty ? "as it is" : "with \(order.patches.joined(separator: ", "))"
         let target = "\(order.platforms.joined(separator: ", ")) · \(order.pythons.joined(separator: ", "))"
-        return "Build \(build.number): Kivy \(order.kivy) \(patches) · \(target)"
+        return "Build \(build.number): \(order.source.label) \(patches) · \(target)"
     }
 }

@@ -6,8 +6,8 @@
 import NucleantUI
 import ProjectKModel
 
-/// One patch: a checkbox that enables it for the picked release, if it is
-/// for that release.
+/// One patch: a checkbox that enables it for the picked Kivy, if it is for
+/// that Kivy.
 @View
 struct PatchRow {
     let workbench: Workbench
@@ -31,17 +31,29 @@ struct PatchRow {
                             .foregroundStyle(.secondary)
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             .toggleStyle(BoxToggleStyle())
             .disabled(!offered)
-            Spacer()
-            Text(offered ? "Kivy \(patch.kivy)" : "not for Kivy \(workbench.version): \(patch.kivy)")
+            Text(note)
                 .font(Theme.detail)
-                .foregroundStyle(offered ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Theme.bad))
+                .foregroundStyle(isRefused ? AnyShapeStyle(Theme.bad) : AnyShapeStyle(.tertiary))
                 .lineLimit(1)
+                .fixedSize()
         }
         .padding(.horizontal, Theme.rowPad)
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, minHeight: Theme.row, alignment: .leading)
+    }
+
+    /// The picked Kivy is known, and this patch is not for it.
+    private var isRefused: Bool {
+        workbench.kivyVersion != nil && !workbench.isOffered(patch)
+    }
+
+    /// The Kivy it is for, as its manifest says it.
+    private var note: String {
+        guard isRefused, let version = workbench.kivyVersion else { return "Kivy \(patch.kivy)" }
+        return "not for Kivy \(version): \(patch.kivy)"
     }
 }
