@@ -5,26 +5,12 @@ import sys
 import threading
 from typing import Any
 
-from .. import builds, kivy_source, merge, patch_sets, settings
+from .. import builds, export, kivy_source, merge, patch_sets, settings
 from ..builds import BuildError, BuildJob, BuildRequest
 from ..kivy_source import Source, SourceError
 from ..patch_sets import PatchNode
 from ..paths import Project, patch_sets_root, shown
 from ..settings import Settings, SettingsError
-
-
-def _flat(table: dict[str, Any], above: str = '') -> list[tuple[str, str]]:
-    # A table of TOML as `linux.environment.USE_X11`, `0` pairs.
-    pairs: list[tuple[str, str]] = []
-    for key, value in table.items():
-        name = '{}.{}'.format(above, key) if above else key
-        if isinstance(value, dict):
-            pairs.extend(_flat(value, name))
-        elif isinstance(value, list):
-            pairs.append((name, ', '.join(str(item) for item in value)))
-        else:
-            pairs.append((name, str(value)))
-    return pairs
 
 
 class Workspace:
@@ -67,6 +53,8 @@ class Workspace:
         return {
             'project': shown(self.project.root),
             'wheelhouse': shown(self.project.wheelhouse),
+            # Where an export of the patches goes.
+            'exportFolder': shown(self.project.export),
             'error': error or self.settings_error,
             # The releases of Kivy this works with, the newest first, and
             # the oldest it takes.
@@ -121,12 +109,21 @@ class Workspace:
         return sorted(
             path.name for path in self.project.wheelhouse.glob('*.whl'))
 
-    def preview(self, source: Source, names: list[str]) -> dict[str, Any]:
+    def preview(
+            self, source: Source, names: list[str],
+            platforms: tuple[str, ...] | None = None,
+    ) -> dict[str, Any]:
         # Which Kivy the source is, the patches that are for it, and what
         # those of the named ones come to as one patch, without touching a
         # source. A named patch that is not for it is left out: the page
-        # names what was enabled for the Kivy picked before.
+        # names what was enabled for the Kivy picked before. And what each
+        # of the platforms is built with as things are set; when none is
+        # named, every platform.
         version = self.version_of(source)
+        known = [platform.name for platform in builds.PLATFORMS]
+        for name in platforms or ():
+            if name not in known:
+                raise BuildError('there is no platform {}'.format(name))
         offered = [patch.name for top in self.tree for patch in top.leaves()
                    if patch.is_for(version)]
         chosen = patch_sets.fitting(self.tree, names, version)
@@ -137,12 +134,31 @@ class Workspace:
         return {
             'version': version,
             'offered': offered,
-            'files': [{'path': file.path, 'patches': file.patches}
-                      for file in merged.files],
+            # `change`: whether the file is patched, added or removed.
+            'files': [{'path': file.path, 'patches': file.patches,
+                       'change': file.change} for file in merged.files],
             'cibuildwheel': added,
-            # The same, a line for each value, for the page to show.
-            'settings': [{'key': key, 'value': value}
-                         for key, value in _flat(added)],
+            # What this Kivy starts from, what the patches add to it and
+            # what is set, as each platform comes to be built with it.
+            'platforms': builds.built_with(
+                added, self.settings, version,
+                tuple(known) if platforms is None else platforms),
+        }
+
+    def export(self, source: Source, names: list[str]) -> dict[str, Any]:
+        # The named patches as the one patch they come to for the source,
+        # in the folder of the project that is kept for it: what PyPatcher
+        # patches Kivy with where this is not. As a build, and unlike the
+        # preview, it refuses a named patch that is not for this Kivy.
+        version = self.version_of(source)
+        with self._lock:
+            # One at a time: they write the same folder.
+            done = export.export(
+                source, version, self.tree, names, self.project.export)
+        return {
+            'folder': shown(done.folder),
+            'version': done.version,
+            'files': len(done.files),
         }
 
     def start(self, request: BuildRequest) -> BuildJob:

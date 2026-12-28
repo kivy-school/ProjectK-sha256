@@ -11,7 +11,23 @@ from .patch_sets import PatchNode, PatchSetError
 # What PyPatcher reads as a patch; any other file in a set is left out.
 PATCH_SUFFIXES: tuple[str, ...] = ('.py', '.pyi', '.pyx', '.pxd', '.pxi')
 
-_ADD_FILE = re.compile(r'(?m)^(?:\w+\.)?add_file\(\s*\)')
+# What PyPatcher calls it when a patch file is about the whole file, said at
+# its top level: Kivy has no such file and this is it, or Kivy's own is taken
+# out.
+ADD_FILE: str = 'add_file'
+REMOVE_FILE: str = 'remove_file'
+# What each does to the file, and what a patch that says it does.
+_WHOLE: dict[str, tuple[str, str]] = {
+    ADD_FILE: ('added', 'adds'), REMOVE_FILE: ('removed', 'removes')}
+_WHOLE_FILE = re.compile(
+    r'(?m)^(?:\w+\.)?({})\(\s*\)'.format('|'.join(_WHOLE)))
+
+
+def change(text: str) -> str:
+    # What a patch file does to the file of Kivy it is for: `patched`,
+    # `added` or `removed`.
+    whole = _WHOLE_FILE.search(text)
+    return _WHOLE[whole.group(1)][0] if whole is not None else 'patched'
 
 
 @dataclass
@@ -20,6 +36,16 @@ class MergedFile:
     path: str
     # The patches it is made of, in the order they are merged in.
     patches: list[str]
+    # What they do to the file: `patched`, `added` or `removed`.
+    change: str = 'patched'
+
+    @property
+    def line(self) -> str:
+        # In a line, as a build and an export print it: the file, the
+        # patches, and what they do to it when that is not patching.
+        return '{}  ({}){}'.format(
+            self.path, ' + '.join(self.patches),
+            '' if self.change == 'patched' else '  ' + self.change)
 
 
 @dataclass
@@ -49,12 +75,14 @@ def join(parts: list[tuple[str, str]]) -> str:
     # applied in turn.
     if len(parts) == 1:
         return parts[0][1]
-    adding = [name for name, text in parts if _ADD_FILE.search(text)]
-    if adding:
-        raise PatchSetError(
-            '{} adds this file with add_file(), so no other patch can '
-            'change it: {}'.format(
-                adding[0], ', '.join(name for name, _ in parts)))
+    for name, text in parts:
+        whole = _WHOLE_FILE.search(text)
+        if whole is not None:
+            raise PatchSetError(
+                '{} {} this file with {}(), so no other patch can change '
+                'it: {}'.format(
+                    name, _WHOLE[whole.group(1)][1], whole.group(1),
+                    ', '.join(name for name, _ in parts)))
     top: list[str] = []
     bodies: list[str] = []
     for name, text in parts:
@@ -112,6 +140,6 @@ def merge(patches: list[PatchNode], version: str, out: Path) -> Merged:
         target = out / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text, encoding='utf-8')
-        merged.files.append(
-            MergedFile(relative, [name for name, _ in parts[relative]]))
+        merged.files.append(MergedFile(
+            relative, [name for name, _ in parts[relative]], change(text)))
     return merged

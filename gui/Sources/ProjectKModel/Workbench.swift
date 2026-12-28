@@ -21,6 +21,8 @@ public final class Workbench {
     /// The folder the `projectk` command was started in.
     public private(set) var project = ""
     public private(set) var wheelhouse = ""
+    /// The folder of the project an export of the patches goes to.
+    public private(set) var exportFolder = ""
     /// The releases of Kivy this works with, the newest first.
     public private(set) var versions: [String] = []
     /// The oldest Kivy it takes.
@@ -53,10 +55,14 @@ public final class Workbench {
     /// The page beside the side bar. The bar of tabs writes it, and so
     /// does what sends there, like a platform that needs a setting.
     public var page = Page.patches
-    /// Whether what the enabled patches come to is shown beside them.
+    /// Whether what the picks come to is shown beside the patches.
     public var showsSummary = false
     /// What can be set, with what the server has kept and found for each.
     public private(set) var options: [SettingOption] = []
+    /// The parts of Kivy that can be set to be in a build or not.
+    public var switches: [SettingOption] { options.filter(\.isSwitch) }
+    /// The other options: each a value that is typed.
+    public var typedOptions: [SettingOption] { options.filter { !$0.isSwitch } }
     /// What is typed for each option, by the variable it sets.
     private var optionTexts: [String: String] = [:]
     /// The other variables of the environment, as they are typed.
@@ -77,9 +83,14 @@ public final class Workbench {
     public private(set) var isResolving = false
     /// The enabled patches as the one patch they are merged into.
     public private(set) var mergedFiles: [MergedFile] = []
-    /// What the enabled patches add to how Kivy is built.
-    public private(set) var mergedSettings: [BuildSetting] = []
+    /// What each chosen platform is built with: what a build of the picked
+    /// Kivy starts from, what the enabled patches add, and the settings.
+    public private(set) var platformBuilds: [PlatformBuild] = []
     public private(set) var build: BuildRun?
+    /// Whether the server is writing an export of the patches.
+    public private(set) var isExporting = false
+    /// What the export in the project was asked for, once there is one.
+    private var exportedOrder: ExportOrder?
     /// What went wrong last, to show until it is dismissed.
     public private(set) var problem: String?
 
@@ -112,6 +123,7 @@ public final class Workbench {
             let state: ServerState = try await server.get("/api/state")
             project = state.project
             wheelhouse = state.wheelhouse
+            exportFolder = state.exportFolder
             versions = state.versions
             oldest = state.oldest
             repository = state.repository
@@ -143,8 +155,18 @@ public final class Workbench {
 
     /// The wheelhouse from the project's folder, like `./wheelhouse`.
     public var wheelhouseInProject: String {
-        guard !project.isEmpty, wheelhouse.hasPrefix(project + "/") else { return wheelhouse }
-        return "." + wheelhouse.dropFirst(project.count)
+        inProject(wheelhouse)
+    }
+
+    /// Where an export goes, from the project's folder: `./kivy-patch`.
+    public var exportFolderInProject: String {
+        inProject(exportFolder)
+    }
+
+    /// A folder as it is named from the project's folder, when it is in it.
+    private func inProject(_ folder: String) -> String {
+        guard !project.isEmpty, folder.hasPrefix(project + "/") else { return folder }
+        return "." + folder.dropFirst(project.count)
     }
 
     // MARK: - The Kivy to build
@@ -246,11 +268,19 @@ public final class Workbench {
 
     public func setPlatform(_ name: String, chosen: Bool) {
         guard platforms.contains(where: { $0.name == name && $0.available }) else { return }
+        guard chosen != chosenPlatforms.contains(name) else { return }
         if chosen {
             chosenPlatforms.insert(name)
         } else {
             chosenPlatforms.remove(name)
         }
+        // What it is built with is asked for, or no longer shown.
+        schedulePreview(sameSource: true)
+    }
+
+    /// The chosen platforms, in the order the server has them.
+    private var orderedPlatforms: [String] {
+        platforms.map(\.name).filter(chosenPlatforms.contains)
     }
 
     public func setPython(_ tag: String, chosen: Bool) {
@@ -305,6 +335,25 @@ public final class Workbench {
         guard options.contains(where: { $0.name == name }), text != optionText(name) else { return }
         optionTexts[name] = text
         scheduleSettings(typed: true)
+    }
+
+    /// The platforms an option is for, by their names: `Android`, or `all`.
+    public func platformTitles(of option: SettingOption) -> String {
+        let titles = platforms.filter { option.platforms.contains($0.name) }.map(\.title)
+        return titles.isEmpty ? "all" : titles.joined(separator: ", ")
+    }
+
+    /// What a part of Kivy is set to.
+    public func switchState(_ name: String) -> SwitchState {
+        SwitchState(rawValue: optionText(name)) ?? .unset
+    }
+
+    /// Sets a part of Kivy to be in every build or not, or leaves it to the
+    /// patches and to Kivy. The server keeps it at once.
+    public func setSwitch(_ name: String, to state: SwitchState) {
+        guard switches.contains(where: { $0.name == name }), state != switchState(name) else { return }
+        optionTexts[name] = state.rawValue
+        scheduleSettings()
     }
 
     /// Adds a row for another variable of the environment. It is kept once
@@ -380,6 +429,8 @@ public final class Workbench {
             options = state.settings.options
             platforms = state.platforms
             settingsProblem = nil
+            // What is set is a part of what the platforms are built with.
+            schedulePreview(sameSource: true)
         } catch {
             guard order == settingsOrder else { return }
             if case .refused(let why)? = error as? ServerError {
@@ -393,11 +444,17 @@ public final class Workbench {
 
     // MARK: - What the picks come to
 
-    /// Has the server asked what the source is and what the enabled patches
-    /// come to for it: at once after a pick, after a pause in typing.
-    private func schedulePreview(typed: Bool = false) {
+    /// Has the server asked what the source is, what the enabled patches
+    /// come to for it and what the chosen platforms are built with: at once
+    /// after a pick, after a pause in typing.
+    ///
+    /// - Parameter sameSource: The Kivy is the one that was asked about
+    ///   before: nothing has to wait for the answer.
+    private func schedulePreview(typed: Bool = false, sameSource: Bool = false) {
         previewTask?.cancel()
-        isResolving = !source.value.isEmpty
+        if !sameSource {
+            isResolving = !source.value.isEmpty
+        }
         let pause = typed ? typingPause : .zero
         previewTask = Task {
             if pause > .zero {
@@ -409,8 +466,13 @@ public final class Workbench {
         }
     }
 
+    /// What the server is asked about, as things are picked now.
+    private var patchOrder: PatchOrder {
+        PatchOrder(source: source, patches: orderedPatches, platforms: orderedPlatforms)
+    }
+
     private func refreshPreview() async {
-        let order = PatchOrder(source: source, patches: orderedPatches)
+        let order = patchOrder
         guard !order.source.value.isEmpty else {
             forget()
             sourceProblem = nil
@@ -419,17 +481,17 @@ public final class Workbench {
         do {
             let preview: PatchPreview = try await server.post("/api/preview", order)
             // What was picked meanwhile has an answer of its own coming.
-            guard order == PatchOrder(source: source, patches: orderedPatches) else { return }
+            guard order == patchOrder else { return }
             kivyVersion = preview.version
             offeredPatches = Set(preview.offered)
             // A patch that is not for this Kivy cannot stay enabled.
             enabledPatches.formIntersection(offeredPatches)
             mergedFiles = preview.files
-            mergedSettings = preview.settings
+            platformBuilds = preview.platforms
             sourceProblem = nil
             isResolving = false
         } catch {
-            guard order == PatchOrder(source: source, patches: orderedPatches) else { return }
+            guard order == patchOrder else { return }
             forget()
             if case .refused(let why)? = error as? ServerError {
                 // What is typed is no Kivy: said beside the field.
@@ -446,8 +508,47 @@ public final class Workbench {
         kivyVersion = nil
         offeredPatches = []
         mergedFiles = []
-        mergedSettings = []
+        platformBuilds = []
         isResolving = false
+    }
+
+    // MARK: - Exporting
+
+    /// What an export is asked for, as things are picked now.
+    private var exportOrder: ExportOrder {
+        ExportOrder(source: source, patches: orderedPatches)
+    }
+
+    /// Whether there is something to export: the Kivy is known and a patch
+    /// is enabled for it.
+    public var canExport: Bool {
+        kivyVersion != nil && !isResolving && sourceProblem == nil && !enabledPatches.isEmpty && !isExporting
+    }
+
+    /// Whether the export in the project is of what is picked now.
+    public var isExported: Bool {
+        exportedOrder == exportOrder
+    }
+
+    /// Has the server write the enabled patches into the project, as the
+    /// one patch they are merged into for the picked Kivy: what PyPatcher
+    /// patches Kivy with where this app is not. Whether it was written.
+    @discardableResult
+    public func exportPatch() async -> Bool {
+        guard canExport else { return false }
+        let order = exportOrder
+        isExporting = true
+        defer { isExporting = false }
+        do {
+            let export: PatchExport = try await server.post("/api/export", order)
+            exportFolder = export.folder
+            exportedOrder = order
+            problem = nil
+            return true
+        } catch {
+            show(error)
+            return false
+        }
     }
 
     // MARK: - Building
@@ -553,8 +654,10 @@ public final class Workbench {
     /// Waits for what is under way: the source and the merged patch being
     /// asked for, and a build being followed to its end.
     public func settle() async {
-        await previewTask?.value
+        // A setting that was kept has what the platforms are built with
+        // asked for again.
         await settingsTask?.value
+        await previewTask?.value
         await followTask?.value
     }
 }

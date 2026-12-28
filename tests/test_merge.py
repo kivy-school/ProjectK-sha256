@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
+import py_patcher
 import pytest
 from py_patcher import patch_source
 
-from projectk import merge, patch_sets
+from projectk import builds, merge, patch_sets
+from projectk.builds import BuildError
 from projectk.patch_sets import PatchNode, PatchSetError
 from projectk.paths import patch_sets_root
 
@@ -133,6 +136,42 @@ def test_a_file_one_patch_adds_cannot_be_changed_by_another() -> None:
         merge.join([('first', adding), ('second', SECOND)])
 
 
+def test_a_file_one_patch_removes_cannot_be_changed_by_another() -> None:
+    removing = 'from py_patcher import *\nremove_file()\n'
+    with pytest.raises(PatchSetError, match='first removes this file'):
+        merge.join([('first', removing), ('second', SECOND)])
+    with pytest.raises(PatchSetError, match='second removes this file'):
+        merge.join([('first', FIRST), ('second', removing)])
+
+
+def test_what_a_patch_does_to_a_file_is_said(tmp_path: Path) -> None:
+    # As PyPatcher reads it: add_file() and remove_file() at the top level
+    # are about the whole file, under any name py_patcher is imported by.
+    patch = make_patch(tmp_path / 'tree', 'first', '==2.3.*', {
+        'kivy/a.py': FIRST,
+        'kivy/new.pyx': 'from py_patcher import *\nadd_file()\nVALUE = 1\n',
+        'kivy/old.py': 'import py_patcher as p\n\np.remove_file()\n',
+        'kivy/kept.py': 'def remove_file():\n    remove_file()\n'})
+    merged = merge.merge([patch], '2.3.2', tmp_path / 'out')
+    assert {file.path: file.change for file in merged.files} == {
+        'kivy/a.py': 'patched', 'kivy/new.pyx': 'added',
+        'kivy/old.py': 'removed', 'kivy/kept.py': 'patched'}
+
+
+def test_a_file_is_taken_out_by_a_pypatcher_that_knows_how(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # One that does not would read remove_file() as code of the file.
+    removing = merge.Merged(tmp_path, [
+        merge.MergedFile('kivy/a.py', ['first'], 'removed')])
+    monkeypatch.setattr(py_patcher, '__all__', ['add_file'])
+    with pytest.raises(BuildError, match='first takes kivy/a.py out of Kivy'):
+        builds.cannot_remove(removing)
+    builds.cannot_remove(merge.Merged(tmp_path, [
+        merge.MergedFile('kivy/a.py', ['first'], 'added')]))
+    monkeypatch.setattr(py_patcher, '__all__', ['add_file', 'remove_file'])
+    builds.cannot_remove(removing)
+
+
 def test_merge_writes_one_folder(tmp_path: Path) -> None:
     first = make_patch(tmp_path / 'tree', 'first', '==2.3.*', {
         'kivy/a.py': FIRST, 'kivy/only_first.pyx': 'from py_patcher import *\n',
@@ -251,6 +290,46 @@ def test_kivy_vulkan_is_for_2_3_1_and_what_comes_after() -> None:
     # The whole of it is one file of patches and a build without SDL.
     assert names(patch_sets.select(tree, ['kivy-vulkan'], '2.3.2')) == names(
         list(vulkan.leaves()))
+
+
+def test_the_builder_and_the_parser_are_built_for_the_releases_they_fit(
+        tmp_path: Path) -> None:
+    tree = patch_sets.discover(patch_sets_root())
+    cython = {node.name: node for node in tree}['cython-lang']
+    assert not cython.is_group
+    # Whole files of Kivy 2.3.2 take the place of Kivy's own: for it, for
+    # 2.3.1, which has the same builder, and for no release after them.
+    for version in ('2.3.1', '2.3.2'):
+        assert cython.is_for(version), version
+    for version in ('2.3.0', '2.3.3', '2.4.0', '3.0.0.dev0'):
+        assert not cython.is_for(version), version
+    assert cython.folder_for('2.3.1') == cython.folder_for('2.3.2')
+    merged = merge.merge([cython], '2.3.2', tmp_path / 'patch')
+    assert [(file.path, file.change) for file in merged.files] == [
+        ('kivy/lang/builder.py', 'removed'),
+        ('kivy/lang/builder.pyi', 'added'),
+        ('kivy/lang/builder.pyx', 'added'),
+        ('kivy/lang/parser.py', 'removed'),
+        ('kivy/lang/parser.pyi', 'added'),
+        ('kivy/lang/parser.pyx', 'added'),
+        ('setup.py', 'patched')]
+    assert merged.cibuildwheel == {}
+    folder = cython.folder_for('2.3.2')
+    assert folder is not None
+    for name in ('builder', 'parser'):
+        # What the module says of itself is in the stub, and nowhere in
+        # what is built.
+        built = (folder / 'kivy' / 'lang' / (name + '.pyx')).read_text()
+        assert re.search(r'''(?m)^\s*('{3}|"{3})''', built) is None, name
+        stub = (folder / 'kivy' / 'lang' / (name + '.pyi')).read_text()
+        assert "'''\n{}\n======\n".format(name.capitalize()) in stub
+    # With mobile-support, which patches setup.py too: both say their own.
+    both = merge.merge(patch_sets.select(
+        tree, ['cython-lang', 'mobile-support'], '2.3.2'), '2.3.2',
+        tmp_path / 'both')
+    setup = {file.path: file for file in both.files}['setup.py']
+    assert setup.patches == ['cython-lang', 'mobile-support/wheels']
+    assert setup.change == 'patched'
 
 
 def test_mobile_support_builds_ios_and_android_with_cibuildwheel(

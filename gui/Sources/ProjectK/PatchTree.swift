@@ -17,7 +17,7 @@ struct PatchTree {
         VStack(alignment: .leading, spacing: Theme.gap) {
             HStack(spacing: 12) {
                 SectionTitle(title: "Patches", detail: detail)
-                // Opens what the enabled patches come to, at the right.
+                // Opens what the picks come to, at the right.
                 Button(action: { workbench.showsSummary.toggle() }) {
                     Text(workbench.showsSummary ? "Summary ›" : "‹ Summary")
                         .font(Theme.detail)

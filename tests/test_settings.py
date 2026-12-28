@@ -100,13 +100,38 @@ def test_what_a_build_takes_without_a_setting_is_a_word_or_two() -> None:
     options = {option['name']: option
                for option in Settings().state()['options']}
     assert {name: option['placeholder']
-            for name, option in options.items()} == {
+            for name, option in options.items()
+            if option['kind'] != 'switch'} == {
         'ANDROID_HOME': '', 'ANDROID_NDK_HOME': 'newest in the SDK',
         'ANDROID_API_LEVEL': '24', 'IPHONEOS_DEPLOYMENT_TARGET': '13.0',
         'MACOSX_DEPLOYMENT_TARGET': ''}
     assert all(set(option) == {
         'name', 'title', 'kind', 'platforms', 'value', 'placeholder',
         'problem'} for option in options.values())
+
+
+def test_what_of_kivy_is_in_a_build_is_1_or_0() -> None:
+    switches = {option['name']: option['platforms']
+                for option in Settings().state()['options']
+                if option['kind'] == 'switch'}
+    assert switches == {
+        'USE_SDL2': [], 'USE_GSTREAMER': ['macos', 'linux', 'windows'],
+        'USE_PANGOFT2': ['macos', 'linux'], 'USE_X11': ['linux'],
+        'USE_WAYLAND': ['linux'], 'USE_AVFOUNDATION': ['macos', 'ios']}
+    chosen = settings.of({'values': {
+        'USE_SDL2': '0', 'USE_X11': '1', 'USE_AVFOUNDATION': '0'}})
+    # Each goes to the platforms that have it.
+    assert chosen.environment('macos') == {
+        'USE_SDL2': '0', 'USE_AVFOUNDATION': '0'}
+    assert chosen.environment('linux') == {'USE_SDL2': '0', 'USE_X11': '1'}
+    assert chosen.environment('android') == {'USE_SDL2': '0'}
+    # cibuildwheel itself is not started with them: a build that runs on
+    # this machine would have those of every other platform.
+    assert chosen.environment() == {}
+    assert 'USE_X11' not in builds.environment(chosen)
+    for value in ('yes', '2', 'on'):
+        with pytest.raises(SettingsError, match='USE_SDL2 is 1 or 0'):
+            settings.of({'values': {'USE_SDL2': value}})
 
 
 def test_android_needs_its_sdk(tmp_path: Path) -> None:
@@ -143,10 +168,12 @@ def test_what_is_no_setting_is_refused() -> None:
 
 def configured(
         tmp_path: Path, added: dict[str, object], chosen: Settings,
+        version: str = '3.0.0',
 ) -> dict[str, object]:
+    # Kivy 3 unless another is named: a build of it starts from nothing.
     return builds.configuration(
         tmp_path / 'no-source', merge.Merged(tmp_path, [], added),
-        Project(tmp_path), chosen)
+        Project(tmp_path), chosen, version)
 
 
 def test_the_cache_of_the_project_is_in_what_a_patch_adds(
@@ -179,6 +206,83 @@ def test_every_platform_starts_from_the_environment_for_all(
         'USE_X': '1'}
     assert config['linux']['environment'] == {
         'USE_SDL2': '0', 'SHARED': 'all', 'USE_X': '1'}
+
+
+def test_kivy_2_is_built_with_sdl2_on_macos(tmp_path: Path) -> None:
+    from projectk.paths import tools_root
+    tool = tools_root() / 'build_macos_dependencies.py'
+    assert tool.is_file()
+    for version in ('2.3.1', '2.3.2', '2.4.0.dev0'):
+        config = configured(tmp_path, {}, Settings(), version)
+        # The frameworks of SDL2 are built before the first wheel, into
+        # the folder of the project that stays, where setup.py finds them.
+        assert config == {'macos': {
+            'before-all': 'python "{}"'.format(tool),
+            'environment': {
+                'USE_SDL2': '1',
+                'KIVY_DEPS_ROOT': '{}/macos-kivy-dependencies'.format(
+                    Project(tmp_path).cache)}}}, version
+    # Kivy 3 is built with SDL3.
+    for version in ('3.0.0', '3.0.0.dev0', 'not a version'):
+        assert configured(tmp_path, {}, Settings(), version) == {}, version
+
+
+def test_a_patch_and_a_setting_come_after_what_a_build_starts_from(
+        tmp_path: Path) -> None:
+    without = {'environment': {'USE_SDL2': '0'}}
+    # What a patch says for all platforms holds on macOS as well.
+    config = configured(tmp_path, without, Settings(), '2.3.2')
+    assert config['macos']['environment']['USE_SDL2'] == '0'
+    assert config['macos']['before-all'].endswith(
+        'build_macos_dependencies.py"')
+    assert config['linux'] == {'environment': {'USE_SDL2': '0'}}
+    # And what is set has the last word.
+    config = configured(tmp_path, without, Settings({'USE_SDL2': '1'}),
+                        '2.3.2')
+    assert config['macos']['environment']['USE_SDL2'] == '1'
+    assert config['linux']['environment'] == {'USE_SDL2': '1'}
+    config = configured(tmp_path, {}, Settings({'USE_SDL2': '0'}), '2.3.2')
+    assert config['macos']['environment']['USE_SDL2'] == '0'
+
+
+def test_what_a_platform_is_built_with_is_shown_as_it_is_written(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.setenv('USERPROFILE', str(tmp_path))
+    added = {
+        'build-verbosity': 1,
+        'environment': {'USE_GSTREAMER': '0'},
+        'ios': {'archs': 'all', 'environment': {
+            'KIVY_DEPS_ROOT': '{cache}/ios-kivy-dependencies'}}}
+    chosen = settings.of({'values': {
+        'ANDROID_HOME': '~/sdk', 'USE_PANGOFT2': '0'}})
+    built = builds.built_with(
+        added, chosen, '2.3.2', ('ios', 'macos', 'android'))
+    # In the order of the platforms, whatever order they are named in.
+    assert [entry['name'] for entry in built] == ['macos', 'ios', 'android']
+    assert built[0] == {
+        'name': 'macos', 'title': 'macOS',
+        'environment': [
+            {'key': 'USE_SDL2', 'value': '1'},
+            {'key': 'KIVY_DEPS_ROOT',
+             'value': '{cache}/macos-kivy-dependencies'},
+            {'key': 'USE_GSTREAMER', 'value': '0'},
+            {'key': 'USE_PANGOFT2', 'value': '0'}],
+        'options': [
+            {'key': 'build-verbosity', 'value': '1'},
+            {'key': 'before-all',
+             'value': 'python "{tools}/build_macos_dependencies.py"'}]}
+    assert built[1]['environment'] == [
+        {'key': 'USE_GSTREAMER', 'value': '0'},
+        {'key': 'KIVY_DEPS_ROOT', 'value': '{cache}/ios-kivy-dependencies'}]
+    assert built[1]['options'] == [
+        {'key': 'build-verbosity', 'value': '1'},
+        {'key': 'archs', 'value': 'all'}]
+    # A folder is shown as it was typed, not as the machine has it.
+    assert {'key': 'ANDROID_HOME', 'value': '~/sdk'} \
+        in built[2]['environment']
+    assert str(tmp_path) not in str(built)
+    assert builds.built_with(added, chosen, '2.3.2', ()) == []
 
 
 def test_a_setting_is_taken_as_it_is_written(tmp_path: Path) -> None:

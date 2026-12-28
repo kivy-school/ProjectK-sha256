@@ -9,11 +9,14 @@ public struct MergedFile: Decodable, Identifiable, Equatable, Sendable {
     public let path: String
     /// The patches that change it, in the order they are merged in.
     public let patches: [String]
+    /// Whether they patch it, add it or take it out.
+    public let change: FileChange
 
     public var id: String { path }
 
-    public init(path: String, patches: [String]) {
+    public init(path: String, patches: [String], change: FileChange = .patched) {
         self.path = path
         self.patches = patches
+        self.change = change
     }
 }

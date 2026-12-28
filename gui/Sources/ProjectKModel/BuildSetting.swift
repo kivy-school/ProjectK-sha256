@@ -3,9 +3,10 @@
 //  ProjectK
 //
 
-/// One value the enabled patches add to `[tool.cibuildwheel]` of the build.
+/// One value a platform is built with: a variable of the environment of its
+/// build, or something else cibuildwheel is told for it.
 public struct BuildSetting: Decodable, Identifiable, Equatable, Sendable {
-    /// Where it is in the table, like `linux.environment.USE_X11`.
+    /// Its name, like `USE_SDL2` or `before-all`.
     public let key: String
     public let value: String
 

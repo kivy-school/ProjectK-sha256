@@ -9,11 +9,12 @@ import webbrowser
 from collections.abc import Sequence
 from pathlib import Path
 
-from . import builds, kivy_source, patch_sets, settings
+from . import builds, export, kivy_source, patch_sets, settings
 from .builds import BuildError, BuildRequest, Cancelled, Runner
+from .export import ExportError
 from .kivy_source import Source, SourceError
 from .patch_sets import PatchSetError
-from .paths import Project, patch_sets_root
+from .paths import EXPORT, Project, patch_sets_root
 from .settings import SettingsError
 
 HOST: str = '127.0.0.1'
@@ -110,6 +111,32 @@ def build(project: Project, args: argparse.Namespace) -> int:
     return 0
 
 
+def export_patches(project: Project, args: argparse.Namespace) -> int:
+    # The patches as the one patch they come to, in a folder that is kept:
+    # what patches Kivy later needs PyPatcher and that folder, and not this.
+    tree = patch_sets.discover(patch_sets_root())
+    out = (args.to or project.export).resolve()
+    try:
+        source = source_of(args)
+        done = export.export(
+            source, export.version_of(source), tree, list(args.patch), out)
+    except (BuildError, ExportError, PatchSetError, SourceError) as error:
+        say('error: {}'.format(error))
+        return 1
+    say('== Kivy {} with {}'.format(done.version, ', '.join(done.patches)))
+    for file in done.files:
+        say(file.line)
+    say('== exported to {}'.format(done.folder))
+    if done.files:
+        say('to patch Kivy with it: python -m py_patcher {} <source of Kivy> '
+            '--in-place'.format(done.folder / export.PATCH))
+    else:
+        say('no file of Kivy is patched: there is no {}'.format(export.PATCH))
+    if done.configured:
+        say('{} is what the patches add to the build'.format(export.CONFIG))
+    return 0
+
+
 def patches() -> int:
     # The tree of patches, a group above what is in it.
     def show(node: patch_sets.PatchNode, depth: int) -> None:
@@ -144,7 +171,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     commands.add_parser('patches', help='list the tree of patches')
     for name, text in (
             ('build', 'patch Kivy and build its wheels'),
-            ('patch', 'patch Kivy and stop there')):
+            ('patch', 'patch Kivy and stop there'),
+            ('export', 'write the patches for a Kivy into a folder, as the '
+                       'one patch PyPatcher takes')):
         command = commands.add_parser(name, help=text)
         command.add_argument(
             'kivy', nargs='?', default='',
@@ -161,6 +190,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             '--patch', action='append', default=[], metavar='NAME',
             help='a patch, or a group for all that is in it, like '
                  'kivy-vulkan or kivy-vulkan/no-sdl')
+        if name == 'export':
+            # Nothing is built: there is no platform and no Python to it.
+            command.add_argument(
+                '--to', type=Path, metavar='FOLDER',
+                help='where it goes (default: {} in the project)'.format(
+                    EXPORT))
+            continue
         command.add_argument(
             '--platform', action='append', default=[], metavar='NAME',
             choices=[platform.name for platform in builds.PLATFORMS],
@@ -177,6 +213,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return patches()
     if args.command in ('build', 'patch'):
         return build(project, args)
+    if args.command == 'export':
+        return export_patches(project, args)
     return serve(project, args.port, not args.no_browser)
 
 

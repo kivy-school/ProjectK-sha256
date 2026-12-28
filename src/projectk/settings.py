@@ -19,7 +19,8 @@ class Option:
     # The variable of the environment it sets, for every build.
     name: str
     title: str
-    # `folder` or `text`: what its value is.
+    # `folder` or `text`: what its value is. `switch`: 1 or 0, a part of
+    # Kivy that is in the build or not.
     kind: str
     # The platforms it is for; none: all of them.
     platforms: tuple[str, ...] = ()
@@ -37,7 +38,20 @@ OPTIONS: tuple[Option, ...] = (
            ('ios',), '13.0'),
     Option('MACOSX_DEPLOYMENT_TARGET', 'macOS deployment target', 'text',
            ('macos',)),
+    # What of Kivy is in a build. Kivy's setup.py reads each as 1 or 0 on
+    # the platforms that have it; one that is not set is as the patches say
+    # it, else as setup.py finds it.
+    Option('USE_SDL2', 'SDL2', 'switch'),
+    Option('USE_GSTREAMER', 'GStreamer', 'switch',
+           ('macos', 'linux', 'windows')),
+    Option('USE_PANGOFT2', 'Pango', 'switch', ('macos', 'linux')),
+    Option('USE_X11', 'X11', 'switch', ('linux',)),
+    Option('USE_WAYLAND', 'Wayland', 'switch', ('linux',)),
+    Option('USE_AVFOUNDATION', 'AVFoundation', 'switch', ('macos', 'ios')),
 )
+
+# What a switch can be set to.
+SWITCH: tuple[str, ...] = ('1', '0')
 
 _OPTION: dict[str, Option] = {option.name: option for option in OPTIONS}
 
@@ -66,6 +80,9 @@ class Settings:
             if name not in known:
                 raise SettingsError('there is no option {}'.format(name))
             _check_value(name, value)
+            if _OPTION[name].kind == 'switch' and value not in SWITCH:
+                raise SettingsError(
+                    '{} is 1 or 0, not {!r}'.format(name, value))
         seen: set[str] = set()
         for name, value in self.variables:
             if not _NAME.match(name):
@@ -94,13 +111,21 @@ class Settings:
         # environment this runs in says.
         return self.set(name) or inherited(name)
 
-    def environment(self, platform: str | None = None) -> dict[str, str]:
+    def environment(
+            self, platform: str | None = None, shown: bool = False,
+    ) -> dict[str, str]:
         # The variables a build gets from what is set here. With a
         # platform: those that are for it, which is what goes into its part
-        # of the configuration.
+        # of the configuration. Without one: what cibuildwheel itself is
+        # started with, which a part of Kivy is nothing to; that goes only
+        # to the platforms that have it. `shown`: as it was written, for
+        # the page.
         environment: dict[str, str] = {}
         for option in OPTIONS:
-            value = self.set(option.name)
+            if platform is None and option.kind == 'switch':
+                continue
+            value = self.values.get(option.name, '') if shown \
+                else self.set(option.name)
             if value and (platform is None or not option.platforms
                           or platform in option.platforms):
                 environment[option.name] = value

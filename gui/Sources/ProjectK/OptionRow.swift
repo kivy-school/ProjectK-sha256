@@ -26,7 +26,7 @@ struct OptionRow {
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
                 Spacer(minLength: 8)
-                Text(trouble.map { "\(platforms): \($0)" } ?? platforms)
+                Text(trouble.map { "\(workbench.platformTitles(of: option)): \($0)" } ?? workbench.platformTitles(of: option))
                     .font(Theme.detail)
                     .foregroundStyle(trouble == nil ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Theme.bad))
                     .lineLimit(1)
@@ -47,11 +47,5 @@ struct OptionRow {
             return nil
         }
         return option.problem
-    }
-
-    /// The platforms it is for, by their names.
-    private var platforms: String {
-        let titles = workbench.platforms.filter { option.platforms.contains($0.name) }.map(\.title)
-        return titles.isEmpty ? "all" : titles.joined(separator: ", ")
     }
 }

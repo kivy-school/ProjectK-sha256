@@ -58,11 +58,13 @@ private struct AskedPreview: Decodable {
 
     let source: Source
     let patches: [String]
+    let platforms: [String]
 }
 
 /// `/api/preview` as the server answers it: the version, the patches for
-/// it, a file for each of the asked ones that is for it, and a refusal for
-/// a source there is none of.
+/// it, a file for each of the asked ones that is for it, what each asked
+/// platform is built with, which is with SDL2 unless a patch says without,
+/// and a refusal for a source there is none of.
 func previewAnswer(to request: ServerRequest) -> ServerResponse {
     guard let asked = try? JSONDecoder().decode(AskedPreview.self, from: Data((request.body ?? "").utf8)) else {
         return ServerResponse(status: 400, body: #"{"error": "the request is no JSON"}"#)
@@ -74,18 +76,25 @@ func previewAnswer(to request: ServerRequest) -> ServerResponse {
         return ServerResponse(status: 400, body: #"{"error": "\#(error)"}"#)
     }
     let merged = asked.patches.filter(kivy.offered.contains)
-    let files = merged.map { #"{"path": "kivy/\#($0.split(separator: "/").last ?? "").py", "patches": ["\#($0)"]}"# }
+    // mobile-support comes with a file of its own; every other patches one.
+    let files = merged.map {
+        #"{"path": "kivy/\#($0.split(separator: "/").last ?? "").py", "patches": ["\#($0)"], "change": "\#($0 == "mobile-support" ? "added" : "patched")"}"#
+    }
     let offered = kivy.offered.map { #""\#($0)""# }
-    let settings = merged.contains("kivy-vulkan/window/no-sdl") ? #"{"key": "environment.USE_SDL2", "value": "0"}"# : ""
+    let sdl2 = merged.contains("kivy-vulkan/window/no-sdl") ? "0" : "1"
+    let platforms = asked.platforms.map {
+        #"{"name": "\#($0)", "title": "\#($0)", "environment": [{"key": "USE_SDL2", "value": "\#(sdl2)"}], "options": []}"#
+    }
     return ServerResponse(status: 200, body: """
         {"version": "\(kivy.version)", "offered": [\(offered.joined(separator: ", "))],
-         "files": [\(files.joined(separator: ", "))], "settings": [\(settings)]}
+         "files": [\(files.joined(separator: ", "))], "platforms": [\(platforms.joined(separator: ", "))]}
         """)
 }
 
 let stateJSON = """
 {
-  "project": "/work/app", "wheelhouse": "/work/app/wheelhouse", "error": "",
+  "project": "/work/app", "wheelhouse": "/work/app/wheelhouse", "exportFolder": "/work/app/kivy-patch",
+  "error": "",
   "versions": ["3.0.0", "2.3.2", "2.3.1"], "oldest": "2.3.1", "repository": "kivy/kivy",
   "tree": [
     {"name": "kivy-vulkan", "title": "Kivy on Vulkan", "description": "", "kivy": "",
@@ -119,26 +128,29 @@ let stateJSON = """
 }
 """
 
-/// `settings` of the state, with what is kept for the Android SDK and as
-/// other variables.
-func settingsJSON(sdk: String, variables: [(String, String)] = []) -> String {
+/// `settings` of the state, with what is kept for the Android SDK, as
+/// other variables and for SDL2, a part of Kivy.
+func settingsJSON(sdk: String, variables: [(String, String)] = [], sdl2: String = "") -> String {
     let rows = variables.map { #"{"name": "\#($0.0)", "value": "\#($0.1)"}"# }
     return """
         {"options": [
            {"name": "ANDROID_HOME", "title": "Android SDK", "kind": "folder", "platforms": ["android"],
             "value": "\(sdk)", "placeholder": "", "problem": "\(sdk.isEmpty ? "required" : "")"},
            {"name": "ANDROID_API_LEVEL", "title": "Android API level", "kind": "text", "platforms": ["android"],
-            "value": "", "placeholder": "24", "problem": ""}],
+            "value": "", "placeholder": "24", "problem": ""},
+           {"name": "USE_SDL2", "title": "SDL2", "kind": "switch", "platforms": [],
+            "value": "\(sdl2)", "placeholder": "", "problem": ""}],
          "variables": [\(rows.joined(separator: ", "))]}
         """
 }
 
 /// The state as the server answers a kept setting with: the Android SDK is
 /// set, and nothing stands in the way of a build for Android any more.
-func keptStateJSON(sdk: String, variables: [(String, String)]) -> String {
+func keptStateJSON(sdk: String, variables: [(String, String)], sdl2: String = "") -> String {
     stateJSON
         .replacingOccurrences(
             of: "Android needs the Android SDK: see Settings", with: "")
         .replacingOccurrences(
-            of: settingsJSON(sdk: "", variables: [("USE_X", "1")]), with: settingsJSON(sdk: sdk, variables: variables))
+            of: settingsJSON(sdk: "", variables: [("USE_X", "1")]),
+            with: settingsJSON(sdk: sdk, variables: variables, sdl2: sdl2))
 }

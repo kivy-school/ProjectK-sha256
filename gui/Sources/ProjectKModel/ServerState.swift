@@ -8,6 +8,8 @@ public struct ServerState: Decodable, Equatable, Sendable {
     /// The folder the `projectk` command was started in.
     public let project: String
     public let wheelhouse: String
+    /// The folder of the project an export of the patches goes to.
+    public let exportFolder: String
     /// Why the releases could not be listed, or nothing.
     public let error: String
     /// The releases of Kivy this works with, the newest first.
@@ -31,13 +33,15 @@ public struct ServerState: Decodable, Equatable, Sendable {
     public let settings: SettingsState
 
     public init(
-        project: String, wheelhouse: String, error: String = "", versions: [String], oldest: String = "",
+        project: String, wheelhouse: String, exportFolder: String = "", error: String = "", versions: [String],
+        oldest: String = "",
         repository: String = "", tree: [PatchNode],
         platforms: [PlatformInfo], pythons: [String], hostPlatform: String, hostPython: String,
         wheels: [String] = [], build: Int? = nil, settings: SettingsState = SettingsState()
     ) {
         self.project = project
         self.wheelhouse = wheelhouse
+        self.exportFolder = exportFolder
         self.error = error
         self.versions = versions
         self.oldest = oldest

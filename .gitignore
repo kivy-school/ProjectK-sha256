@@ -74,3 +74,4 @@ dist/
 # A project ProjectK was run in
 .projectk/
 /wheelhouse/
+/kivy-patch/

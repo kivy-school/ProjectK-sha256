@@ -14,6 +14,7 @@ from django.conf import settings
 from django.test import Client
 
 from projectk import kivy_source
+from projectk.export import ExportError
 from projectk.paths import Project
 from projectk.server import views, workspace
 
@@ -131,25 +132,130 @@ def test_preview_lists_the_merged_patch(page: Client) -> None:
         'source': version('2.3.1'), 'patches': ['kivy-vulkan']}).json()
     assert preview['version'] == '2.3.1'
     assert preview['offered'] == [
-        'kivy-vulkan/external-providers', 'kivy-vulkan/image-save',
-        'kivy-vulkan/no-sdl', 'mobile-support/wheels']
+        'cython-lang', 'kivy-vulkan/external-providers',
+        'kivy-vulkan/image-save', 'kivy-vulkan/no-sdl',
+        'mobile-support/wheels']
     assert preview['files'] == [
         {'path': 'kivy/core/__init__.py',
-         'patches': ['kivy-vulkan/external-providers']},
+         'patches': ['kivy-vulkan/external-providers'], 'change': 'patched'},
         {'path': 'kivy/core/image/__init__.py',
-         'patches': ['kivy-vulkan/image-save']}]
+         'patches': ['kivy-vulkan/image-save'], 'change': 'patched'}]
     assert preview['cibuildwheel']['environment']['USE_SDL2'] == '0'
-    assert {'key': 'environment.USE_SDL2', 'value': '0'} in preview['settings']
-    assert {'key': 'linux.environment.USE_WAYLAND', 'value': '0'} \
-        in preview['settings']
+    # Without platforms named, what each of them is built with.
+    built = {entry['name']: entry for entry in preview['platforms']}
+    assert list(built) == [
+        'macos', 'ios', 'android', 'linux', 'windows', 'pyodide']
+    assert {'key': 'USE_SDL2', 'value': '0'} in built['macos']['environment']
+    assert {'key': 'USE_WAYLAND', 'value': '0'} \
+        in built['linux']['environment']
+    assert {'key': 'USE_WAYLAND', 'value': '0'} \
+        not in built['macos']['environment']
     # One patch of the group: only what it says.
     preview = post(page, '/api/preview', {
         'source': version('2.3.1'),
-        'patches': ['kivy-vulkan/image-save']}).json()
+        'patches': ['kivy-vulkan/image-save'],
+        'platforms': ['linux', 'macos']}).json()
     assert [file['path'] for file in preview['files']] == [
         'kivy/core/image/__init__.py']
     assert preview['cibuildwheel'] == {}
-    assert preview['settings'] == []
+    # No patch says how it is built: what a build of this Kivy starts from.
+    assert preview['platforms'] == [
+        {'name': 'macos', 'title': 'macOS',
+         'environment': [
+             {'key': 'USE_SDL2', 'value': '1'},
+             {'key': 'KIVY_DEPS_ROOT',
+              'value': '{cache}/macos-kivy-dependencies'}],
+         'options': [
+             {'key': 'before-all',
+              'value': 'python "{tools}/build_macos_dependencies.py"'}]},
+        {'name': 'linux', 'title': 'Linux', 'environment': [],
+         'options': []}]
+    response = post(page, '/api/preview', {
+        'source': version('2.3.1'), 'patches': [], 'platforms': ['amiga']})
+    assert response.status_code == 400
+    assert response.json()['error'] == 'there is no platform amiga'
+
+
+def test_what_is_set_of_kivy_is_in_what_a_platform_is_built_with(
+        page: Client) -> None:
+    def sdl2(patches: list[str]) -> list[str]:
+        preview = post(page, '/api/preview', {
+            'source': version('2.3.2'), 'patches': patches,
+            'platforms': ['macos']}).json()
+        return [entry['value']
+                for entry in preview['platforms'][0]['environment']
+                if entry['key'] == 'USE_SDL2']
+
+    assert sdl2([]) == ['1']
+    assert sdl2(['kivy-vulkan/no-sdl']) == ['0']
+    # What is set has the last word, over a patch as well.
+    state = post(page, '/api/settings', {'values': {'USE_SDL2': '1'}}).json()
+    assert {option['name']: option['value']
+            for option in state['settings']['options']}['USE_SDL2'] == '1'
+    assert sdl2(['kivy-vulkan/no-sdl']) == ['1']
+    post(page, '/api/settings', {'values': {'USE_SDL2': '0'}})
+    assert sdl2([]) == ['0']
+    response = post(page, '/api/settings', {'values': {'USE_SDL2': 'on'}})
+    assert response.status_code == 400
+    assert response.json()['error'] == "USE_SDL2 is 1 or 0, not 'on'"
+
+
+def test_a_file_a_patch_adds_or_removes_is_said_to_be(page: Client) -> None:
+    # The builder and the parser are built by Cython: Kivy's own two files
+    # are taken out, and what is built and its stubs are added.
+    preview = post(page, '/api/preview', {
+        'source': version('2.3.2'), 'patches': ['cython-lang']}).json()
+    assert 'cython-lang' in preview['offered']
+    assert {file['path']: file['change'] for file in preview['files']} == {
+        'kivy/lang/builder.py': 'removed',
+        'kivy/lang/builder.pyi': 'added',
+        'kivy/lang/builder.pyx': 'added',
+        'kivy/lang/parser.py': 'removed',
+        'kivy/lang/parser.pyi': 'added',
+        'kivy/lang/parser.pyx': 'added',
+        'setup.py': 'patched'}
+    # They are whole files of 2.3.2, which 2.3.1 is built with as well, and
+    # nothing after them: not what is on the way to Kivy 3.
+    same = post(page, '/api/preview', {
+        'source': version('2.3.1'), 'patches': ['cython-lang']}).json()
+    assert same['files'] == preview['files']
+    preview = post(page, '/api/preview', {
+        'source': {'kind': 'branch', 'value': 'master'},
+        'patches': ['cython-lang']}).json()
+    assert 'cython-lang' not in preview['offered']
+    assert preview['files'] == []
+
+
+def test_the_patches_are_exported_into_the_project(
+        page: Client, space: workspace.Workspace) -> None:
+    out = space.project.export
+    assert page.get('/api/state').json()['exportFolder'] == str(out)
+    exported = post(page, '/api/export', {
+        'source': version('2.3.2'),
+        'patches': ['kivy-vulkan', 'cython-lang']})
+    assert exported.status_code == 200
+    assert exported.json() == {
+        'folder': str(out), 'version': '2.3.2', 'files': 9}
+    assert (out / 'export.toml').is_file()
+    assert (out / 'cibuildwheel.toml').is_file()
+    assert (out / 'patch' / 'kivy' / 'lang' / 'builder.pyx').is_file()
+    # A branch: for the Kivy it is.
+    refused = post(page, '/api/export', {
+        'source': {'kind': 'branch', 'value': 'master'},
+        'patches': ['kivy-vulkan']})
+    assert refused.status_code == 400
+    assert refused.json()['error'] == \
+        'kivy-vulkan has no patches for Kivy 3.0.0.dev0'
+    refused = post(page, '/api/export', {
+        'source': version('2.3.2'), 'patches': []})
+    assert refused.status_code == 400
+    assert 'no patch is named' in refused.json()['error']
+    assert post(page, '/api/export', {
+        'source': version('2.3.7'), 'patches': ['cython-lang'],
+    }).status_code == 400
+    # What was exported stays, whatever was refused after it.
+    assert (out / 'patch' / 'kivy' / 'lang' / 'builder.pyx').is_file()
+    assert page.get('/api/export').status_code == 405
 
 
 def test_a_branch_or_a_commit_is_the_kivy_its_version_file_says(
@@ -262,10 +368,14 @@ def test_the_patches_of_mobile_support_say_where_sdl2_is_built(
     # As the patch says it: no folder of this machine is on the page.
     assert preview['cibuildwheel']['ios']['environment'][
         'KIVY_DEPS_ROOT'] == '{cache}/ios-kivy-dependencies'
-    assert {'key': 'android.environment.KIVY_DEPS_ROOT',
+    built = {entry['name']: entry for entry in preview['platforms']}
+    assert {'key': 'KIVY_DEPS_ROOT',
             'value': '{cache}/android-kivy-dependencies'} \
-        in preview['settings']
+        in built['android']['environment']
+    assert {'key': 'archs', 'value': 'all'} in built['ios']['options']
     assert str(tmp_path) not in str(preview)
+    # Nor is where this is installed.
+    assert str(Path(views.__file__).parents[1]) not in str(preview)
 
 
 def test_the_page_is_not_told_the_home_folder(
@@ -280,7 +390,17 @@ def test_the_page_is_not_told_the_home_folder(
     state = space.state()
     assert state['project'] == '~/dev/app'
     assert state['wheelhouse'] == '~/dev/app/wheelhouse'
+    assert state['exportFolder'] == '~/dev/app/kivy-patch'
     assert 'somebody' not in str(state)
+    # Nor by an export, done or refused.
+    monkeypatch.setattr(space, 'version_of', lambda source: '2.3.2')
+    release = kivy_source.Source('version', '2.3.2')
+    done = space.export(release, ['kivy-vulkan'])
+    assert done['folder'] == '~/dev/app/kivy-patch'
+    (project.export / 'export.toml').unlink()
+    with pytest.raises(ExportError) as refused:
+        space.export(release, ['kivy-vulkan'])
+    assert str(refused.value).startswith('~/dev/app/kivy-patch has files')
 
 
 def test_the_page_is_said_to_be_missing_when_it_is_not_built(

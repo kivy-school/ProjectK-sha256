@@ -12,12 +12,15 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
+import py_patcher
 import tomli_w
+from packaging.specifiers import SpecifierSet
+from packaging.version import InvalidVersion, Version
 
 from . import kivy_source, merge, patch_sets
 from .kivy_source import Source, SourceError
 from .patch_sets import PatchNode, PatchSetError
-from .paths import Project
+from .paths import Project, tools_root
 from .settings import Settings, SettingsError
 
 
@@ -33,7 +36,7 @@ class Platform:
 
 
 PLATFORMS: tuple[Platform, ...] = (
-    Platform('macos', 'macOS', ('darwin',)),
+    Platform('macos', 'macOS', ('darwin',), 'Xcode'),
     Platform('ios', 'iOS', ('darwin',), 'Xcode'),
     Platform('android', 'Android', ('darwin', 'linux'), 'the Android SDK'),
     Platform('linux', 'Linux', ('darwin', 'linux', 'win32'), 'Docker'),
@@ -209,7 +212,8 @@ def prepare(
         ', '.join(patch.name for patch in chosen) or 'no patch'))
     merged = merge.merge(chosen, version, project.work / 'patch')
     for file in merged.files:
-        log('{}  ({})'.format(file.path, ' + '.join(file.patches)))
+        log(file.line)
+    cannot_remove(merged)
     if merged.files:
         log('== patching')
         runner.run([
@@ -218,8 +222,49 @@ def prepare(
 
     config = project.work / 'cibuildwheel.toml'
     config.write_text(tomli_w.dumps({'tool': {'cibuildwheel': configuration(
-        source, merged, project, settings)}}))
+        source, merged, project, settings, version)}}))
     return source, config, merged
+
+
+def cannot_remove(merged: merge.Merged) -> None:
+    # An older PyPatcher reads remove_file() as code of the file, and the
+    # file would stay in the wheel beside what is built in its place.
+    removed = [file for file in merged.files if file.change == 'removed']
+    if removed and merge.REMOVE_FILE not in py_patcher.__all__:
+        raise BuildError(
+            '{} takes {} out of Kivy with {}(), which the PyPatcher that is '
+            'installed does not know: it needs a newer one'.format(
+                removed[0].patches[0], removed[0].path, merge.REMOVE_FILE))
+
+
+# The Kivy that is built with SDL2. Kivy 3 is built with SDL3, which nothing
+# here builds.
+SDL2_KIVY: SpecifierSet = SpecifierSet('<3.0')
+
+
+def base(version: str) -> dict[str, Any]:
+    # What a build starts from, before Kivy or a patch says anything: what
+    # Kivy's own wheels are built with and a source archive of Kivy has
+    # nothing of. `{tools}` is the folder of the tools that come with this,
+    # `{cache}` the folder of the project that stays from build to build.
+    try:
+        with_sdl2 = SDL2_KIVY.contains(Version(version), prereleases=True)
+    except InvalidVersion:
+        with_sdl2 = False
+    if not with_sdl2:
+        return {}
+    return {
+        # Without the frameworks of SDL2 setup.py builds Kivy without it
+        # and says nothing: they are built once, and the wheel takes them
+        # in. USE_SDL2=0 builds without, and then nothing is built.
+        'macos': {
+            'before-all': 'python "{tools}/build_macos_dependencies.py"',
+            'environment': {
+                'USE_SDL2': '1',
+                'KIVY_DEPS_ROOT': '{cache}/macos-kivy-dependencies',
+            },
+        },
+    }
 
 
 def _quoted(value: str) -> str:
@@ -231,11 +276,15 @@ def _quoted(value: str) -> str:
 
 
 def expanded(value: Any, project: Project, quoted: bool = False) -> Any:
-    # What a patch adds to the configuration, with `{cache}` in it as the
-    # folder of the project that stays from build to build.
+    # A part of the configuration, with `{cache}` in it as the folder of
+    # the project that stays from build to build and `{tools}` as the
+    # folder of the tools that come with this.
     if isinstance(value, str):
-        cache = str(project.cache)
-        return value.replace('{cache}', _quoted(cache) if quoted else cache)
+        for name, folder in (('{cache}', project.cache),
+                             ('{tools}', tools_root())):
+            value = value.replace(
+                name, _quoted(str(folder)) if quoted else str(folder))
+        return value
     if isinstance(value, dict):
         return {key: expanded(item, project, quoted or key == 'environment')
                 for key, item in value.items()}
@@ -244,31 +293,92 @@ def expanded(value: Any, project: Project, quoted: bool = False) -> Any:
     return value
 
 
+def layered(
+        layers: list[dict[str, Any]], settings: Settings,
+        shown: bool = False,
+) -> dict[str, Any]:
+    # One configuration from its layers, the later having the last word,
+    # and the settings above them all. `shown`: for the page, with the
+    # settings as they were written.
+    #
+    # cibuildwheel takes the `environment` of a platform in place of the one
+    # for all of them. Here the one for all is what every platform starts
+    # from, so a patch says once what holds everywhere: a layer's own word
+    # for one platform comes after its word for all, and before the next
+    # layer's word for all.
+    config: dict[str, Any] = {}
+    environments: dict[str, dict[str, Any]] = {
+        platform.name: {} for platform in PLATFORMS}
+    for layer in layers:
+        config = merge.merge_config(config, layer)
+        for name, environment in environments.items():
+            environments[name] = merge.merge_config(
+                merge.merge_config(environment, layer.get('environment', {})),
+                layer.get(name, {}).get('environment', {}))
+    for name, environment in environments.items():
+        environment = merge.merge_config(environment, {
+            variable: value if shown else _quoted(value) for variable, value
+            in settings.environment(name, shown).items()})
+        if environment:
+            config[name] = {**config.get(name, {}), 'environment': environment}
+    return config
+
+
 def configuration(
         source: Path, merged: merge.Merged, project: Project,
-        settings: Settings,
+        settings: Settings, version: str,
 ) -> dict[str, Any]:
-    # What Kivy itself has in [tool.cibuildwheel], then what the patches
-    # add, then the settings.
+    # What every build of this Kivy starts from, then what Kivy itself has
+    # in [tool.cibuildwheel], then what the patches add, then the settings.
     own: dict[str, Any] = {}
     pyproject = source / 'pyproject.toml'
     if pyproject.is_file():
         with open(pyproject, 'rb') as fd:
             own = tomllib.load(fd).get('tool', {}).get('cibuildwheel', {})
-    config = merge.merge_config(own, expanded(merged.cibuildwheel, project))
-    # cibuildwheel takes the `environment` of a platform in place of the one
-    # for all of them. Here the one for all is what every platform starts
-    # from, so a patch says once what holds everywhere.
-    shared = config.get('environment', {})
+    return layered([
+        expanded(base(version), project), own,
+        expanded(merged.cibuildwheel, project)], settings)
+
+
+def built_with(
+        added: dict[str, Any], settings: Settings, version: str,
+        platforms: tuple[str, ...],
+) -> list[dict[str, Any]]:
+    # What each of the platforms is built with, for the page: its
+    # environment, a variable a line, then what else cibuildwheel is told
+    # for it. As it is written: `{cache}` and `{tools}` are not folders of
+    # this machine until a build runs, and what Kivy itself has in
+    # [tool.cibuildwheel] is not known before its source is there.
+    config = layered([base(version), added], settings, shown=True)
+    tables = {platform.name for platform in PLATFORMS} | {
+        'environment', 'overrides'}
+    for_all = {key: value for key, value in config.items()
+               if key not in tables}
+    built: list[dict[str, Any]] = []
     for platform in PLATFORMS:
-        table = config.get(platform.name, {})
-        environment = merge.merge_config(
-            merge.merge_config(shared, table.get('environment', {})),
-            {name: _quoted(value) for name, value in
-             settings.environment(platform.name).items()})
-        if environment:
-            config[platform.name] = {**table, 'environment': environment}
-    return config
+        if platform.name not in platforms:
+            continue
+        table = {**for_all, **config.get(platform.name, {})}
+        environment = table.pop('environment', {})
+        built.append({
+            'name': platform.name,
+            'title': platform.title,
+            'environment': [{'key': key, 'value': str(value)}
+                            for key, value in environment.items()],
+            'options': [{'key': key, 'value': _said(value)}
+                        for key, value in table.items()],
+        })
+    return built
+
+
+def _said(value: Any) -> str:
+    # A value of the configuration in a line.
+    if isinstance(value, list):
+        return ', '.join(_said(item) for item in value)
+    if isinstance(value, dict):
+        return ', '.join('{} = {}'.format(key, _said(item))
+                         for key, item in value.items())
+    return str(value)
 
 
 def environment(settings: Settings) -> dict[str, str]:

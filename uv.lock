@@ -193,7 +193,7 @@ dev = [{ name = "pytest", specifier = ">=8" }]
 [[package]]
 name = "py-patcher"
 version = "0.0.1"
-source = { git = "https://github.com/Py-Swift/PyPatcher?rev=init_upload#8cee13b58c8f51b95ed8208ad83cb3c09edc5c9c" }
+source = { git = "https://github.com/Py-Swift/PyPatcher?rev=init_upload#9a66f0fdfca3ad621aead5aab15e9b571a25ee9f" }
 
 [[package]]
 name = "pygments"

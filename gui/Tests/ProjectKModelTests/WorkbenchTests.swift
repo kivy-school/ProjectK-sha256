@@ -108,10 +108,98 @@ struct WorkbenchTests {
             MergedFile(path: "kivy/external-providers.py", patches: ["kivy-vulkan/external-providers"]),
             MergedFile(path: "kivy/no-sdl.py", patches: ["kivy-vulkan/window/no-sdl"]),
         ])
-        #expect(workbench.mergedSettings == [BuildSetting(key: "environment.USE_SDL2", value: "0")])
+        #expect(workbench.platformBuilds == [
+            PlatformBuild(name: "macos", title: "macos", environment: [BuildSetting(key: "USE_SDL2", value: "0")]),
+        ])
         let asked = await fake.bodies(of: "/api/preview").last
         #expect(asked?.contains(#""source":{"kind":"version","value":"2.3.2"}"#) == true)
         #expect(asked?.contains(#""patches":["kivy-vulkan\/external-providers","kivy-vulkan\/window\/no-sdl"]"#) == true)
+        #expect(asked?.contains(#""platforms":["macos"]"#) == true)
+    }
+
+    @Test func aFileAPatchAddsIsSaidToBeAdded() async {
+        let workbench = await loaded()
+        await type("2.3.2", into: workbench)
+        workbench.setPatches("mobile-support", enabled: true)
+        await workbench.settle()
+        #expect(workbench.mergedFiles == [
+            MergedFile(path: "kivy/mobile-support.py", patches: ["mobile-support"], change: .added),
+        ])
+        // A file that is patched says nothing beside it.
+        #expect(FileChange.added.word == "added")
+        #expect(FileChange.removed.word == "removed")
+        #expect(FileChange.patched.word.isEmpty)
+    }
+
+    @Test func theEnabledPatchesAreExportedIntoTheProject() async {
+        let workbench = await loaded()
+        #expect(workbench.exportFolderInProject == "./kivy-patch")
+        await type("2.3.2", into: workbench)
+        // No patch is enabled: there is nothing to export.
+        #expect(!workbench.canExport)
+        #expect(await !workbench.exportPatch())
+        #expect(await fake.bodies(of: "/api/export").isEmpty)
+
+        workbench.setPatches("mobile-support", enabled: true)
+        workbench.setPatches("kivy-vulkan/external-providers", enabled: true)
+        await workbench.settle()
+        #expect(workbench.canExport)
+        #expect(!workbench.isExported)
+        await fake.answer("/api/export", #"{"folder": "/work/app/kivy-patch", "version": "2.3.2", "files": 2}"#)
+        #expect(await workbench.exportPatch())
+        // In the order they are merged in, and nothing of the platforms.
+        #expect(await fake.bodies(of: "/api/export") == [
+            #"{"patches":["kivy-vulkan\/external-providers","mobile-support"],"#
+                + #""source":{"kind":"version","value":"2.3.2"}}"#,
+        ])
+        #expect(workbench.isExported)
+        #expect(!workbench.isExporting)
+        #expect(workbench.exportFolderInProject == "./kivy-patch")
+
+        // Another pick is not what was exported, until it is picked again.
+        workbench.setPatches("mobile-support", enabled: false)
+        await workbench.settle()
+        #expect(!workbench.isExported)
+        workbench.setPatches("mobile-support", enabled: true)
+        await workbench.settle()
+        #expect(workbench.isExported)
+    }
+
+    @Test func anExportTheServerRefusesIsShown() async {
+        let workbench = await loaded()
+        await type("2.3.2", into: workbench)
+        workbench.setPatches("mobile-support", enabled: true)
+        await workbench.settle()
+        await fake.answer(
+            "/api/export", status: 400,
+            #"{"error": "./kivy-patch has files in it and is no export of this"}"#)
+        #expect(await !workbench.exportPatch())
+        #expect(workbench.problem == "./kivy-patch has files in it and is no export of this")
+        #expect(!workbench.isExported)
+        #expect(workbench.canExport)
+    }
+
+    @Test func whatTheChosenPlatformsAreBuiltWithIsAskedFor() async {
+        let workbench = await loaded()
+        await type("2.3.2", into: workbench)
+        #expect(workbench.platformBuilds == [
+            PlatformBuild(name: "macos", title: "macos", environment: [BuildSetting(key: "USE_SDL2", value: "1")]),
+        ])
+        workbench.setPlatform("ios", chosen: true)
+        // The Kivy is the one it was: a build does not wait for the answer.
+        #expect(workbench.blocker == nil)
+        await workbench.settle()
+        // In the order the server has the platforms.
+        #expect(workbench.platformBuilds.map(\.name) == ["macos", "ios"])
+        let asked = await fake.bodies(of: "/api/preview").count
+        // Chosen already: nothing to ask.
+        workbench.setPlatform("ios", chosen: true)
+        await workbench.settle()
+        #expect(await fake.bodies(of: "/api/preview").count == asked)
+        workbench.setPlatform("macos", chosen: false)
+        workbench.setPlatform("ios", chosen: false)
+        await workbench.settle()
+        #expect(workbench.platformBuilds.isEmpty)
     }
 
     @Test func aBranchOrACommitIsTheKivyTheServerSays() async {
@@ -292,7 +380,13 @@ struct WorkbenchTests {
     @Test func theSettingsOfTheProjectAreLoaded() async {
         let workbench = await loaded()
         #expect(workbench.page == .patches)
-        #expect(workbench.options.map(\.name) == ["ANDROID_HOME", "ANDROID_API_LEVEL"])
+        #expect(workbench.options.map(\.name) == ["ANDROID_HOME", "ANDROID_API_LEVEL", "USE_SDL2"])
+        // A part of Kivy is switched, the others are typed.
+        #expect(workbench.typedOptions.map(\.name) == ["ANDROID_HOME", "ANDROID_API_LEVEL"])
+        #expect(workbench.switches.map(\.name) == ["USE_SDL2"])
+        #expect(workbench.switchState("USE_SDL2") == .unset)
+        #expect(workbench.platformTitles(of: workbench.options[0]) == "Android")
+        #expect(workbench.platformTitles(of: workbench.options[2]) == "all")
         #expect(workbench.optionText("ANDROID_HOME") == "")
         #expect(workbench.variables.map(\.name) == ["USE_X"])
         #expect(workbench.variables.map(\.value) == ["1"])
@@ -318,6 +412,36 @@ struct WorkbenchTests {
         #expect(workbench.options.first?.problem == "")
         #expect(workbench.blocker == nil)
         #expect(workbench.canBuild)
+    }
+
+    @Test func aPartOfKivyIsKeptAtOnceAndTheBuildsAskedForAgain() async {
+        let workbench = await loaded()
+        await fake.answer("/api/settings", keptStateJSON(sdk: "", variables: [("USE_X", "1")], sdl2: "0"))
+        let asked = await fake.bodies(of: "/api/preview").count
+        workbench.setSwitch("USE_SDL2", to: .off)
+        #expect(workbench.switchState("USE_SDL2") == .off)
+        // Nothing of the Kivy to build has changed.
+        #expect(workbench.blocker == nil)
+        await workbench.settle()
+        let kept = await keptSettings()
+        #expect(kept?.values == ["USE_SDL2": "0"])
+        #expect(workbench.switches.first?.value == "0")
+        // What is set is a part of what the platforms are built with.
+        #expect(await fake.bodies(of: "/api/preview").count == asked + 1)
+        // Set to what it is already: nothing to keep.
+        workbench.setSwitch("USE_SDL2", to: .off)
+        await workbench.settle()
+        #expect(await fake.bodies(of: "/api/settings").count == 1)
+        // Left to the patches and to Kivy again, it is not set.
+        workbench.setSwitch("USE_SDL2", to: .unset)
+        await workbench.settle()
+        let left = await keptSettings()
+        #expect(left?.values == [:])
+        // What is typed is no switch.
+        workbench.setSwitch("ANDROID_HOME", to: .on)
+        await workbench.settle()
+        #expect(workbench.optionText("ANDROID_HOME") == "")
+        #expect(await fake.bodies(of: "/api/settings").count == 2)
     }
 
     @Test func anOptionThatIsNoneOfTheSettingsIsNotKept() async {

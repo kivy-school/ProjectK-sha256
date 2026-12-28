@@ -6,9 +6,9 @@
 import NucleantUI
 import ProjectKModel
 
-/// What is set for every build: the options that have a name of their own,
-/// like where the Android SDK is, and any other variable of the environment
-/// the builds run in.
+/// What is set for every build: the parts of Kivy that are in it, the
+/// options that have a name of their own, like where the Android SDK is,
+/// and any other variable of the environment the builds run in.
 @View
 struct SettingsScreen {
     let workbench: Workbench
@@ -21,6 +21,9 @@ struct SettingsScreen {
                         .font(Theme.detail)
                         .foregroundStyle(Theme.bad)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if !workbench.switches.isEmpty {
+                    KivyOptionList(workbench: workbench)
                 }
                 OptionList(workbench: workbench)
                 VariableList(workbench: workbench)

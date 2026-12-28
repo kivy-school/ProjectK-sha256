@@ -1,0 +1,11 @@
+title = "Builder and Parser in Cython"
+description = "kivy.lang.builder and kivy.lang.parser are built by Cython, as in kivy2x. What they say of themselves is in stubs beside them."
+
+# The two modules are Kivy's own files of 2.3.2 with types in them, and take
+# the place of Kivy's: this is for the releases they are checked with, and
+# for no later one. 2.3.1 has the same builder; its parser becomes the one of
+# 2.3.2, which finds the names in an f-string on Python 3.14 as well, and
+# those behind more than one dot.
+[[patches]]
+kivy = ">=2.3.1,<=2.3.2"
+folder = "kivy-2.3.x"

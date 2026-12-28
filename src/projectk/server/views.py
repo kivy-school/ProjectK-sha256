@@ -11,6 +11,7 @@ from django.http import (
 from django.views.static import serve
 
 from ..builds import BuildError, BuildRequest
+from ..export import ExportError
 from ..kivy_source import Source, SourceError
 from ..patch_sets import PatchSetError
 from ..paths import web_root
@@ -81,7 +82,7 @@ def api(methods: tuple[str, ...]) -> Callable[[View], View]:
                     request.method, request.path), 405)
             try:
                 return view(request, *args, **kwargs)
-            except (BuildError, PatchSetError, SourceError,
+            except (BuildError, ExportError, PatchSetError, SourceError,
                     SettingsError) as error:
                 return failure(str(error), 400)
         return checked
@@ -133,6 +134,15 @@ def settings(request: HttpRequest) -> HttpResponseBase:
 def preview(request: HttpRequest) -> HttpResponseBase:
     data = body(request)
     return JsonResponse(current().preview(
+        source_of(data), list(names(data, 'patches')),
+        # The platforms to say the build of; without them, of all.
+        names(data, 'platforms') if 'platforms' in data else None))
+
+
+@api(('POST',))
+def export(request: HttpRequest) -> HttpResponseBase:
+    data = body(request)
+    return JsonResponse(current().export(
         source_of(data), list(names(data, 'patches'))))
 
 
